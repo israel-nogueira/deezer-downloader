@@ -1223,6 +1223,27 @@
 			display: block;
 		}
 
+		.on-select {
+			color-scheme: dark;
+			background: #000;
+			color: var(--txt);
+			border: 1px solid var(--line);
+			border-radius: 8px;
+			padding: 6px 10px;
+			font-size: 12px;
+			outline: none;
+			cursor: pointer;
+		}
+
+		.on-select:focus {
+			border-color: var(--acc);
+		}
+
+		.on-select option {
+			background: #000;
+			color: var(--txt);
+		}
+
 		/* ==========================================================================
 		12e. FILTRO + PAGINAÇÃO
 		========================================================================== */
@@ -1440,6 +1461,50 @@
 		.toast .toast-ok {
 			color: #1db954;
 			margin-right: 6px;
+		}
+
+		.toast.erro {
+			display: flex;
+			align-items: center;
+			gap: 10px;
+			pointer-events: auto;
+			border-color: #e5484d;
+			border-radius: 14px;
+			white-space: normal;
+			max-width: min(640px, calc(100vw - 40px));
+			max-height: 140px;
+			overflow-y: auto;
+			user-select: text;
+		}
+
+		.toast.erro .toast-ok {
+			color: #e5484d;
+			margin-right: 0;
+		}
+
+		.toast.erro .toast-msg {
+			flex: 1;
+			word-break: break-word;
+			white-space: pre-wrap;
+		}
+
+		.toast.erro .toast-btn {
+			flex: none;
+			background: transparent;
+			border: 0;
+			color: var(--txt);
+			cursor: pointer;
+			padding: 4px;
+			border-radius: 6px;
+			display: inline-flex;
+		}
+
+		.toast.erro .toast-btn:hover {
+			background: rgba(255, 255, 255, 0.1);
+		}
+
+		.toast.erro .toast-btn.copiado {
+			color: #1db954;
 		}
 
 		/* ==========================================================================
@@ -1911,6 +1976,10 @@
 			<line x1="21" y1="3" x2="14" y2="10" />
 			<line x1="3" y1="21" x2="10" y2="14" />
 		</symbol>
+		<symbol id="i-copy" viewBox="0 0 24 24">
+			<rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+			<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+		</symbol>
 		<symbol id="i-x" viewBox="0 0 24 24">
 			<line x1="18" y1="6" x2="6" y2="18" />
 			<line x1="6" y1="6" x2="18" y2="18" />
@@ -2179,8 +2248,16 @@
 			<section class="view" id="v-favs">
 				<div class="sec-h">
 					<h2>Mais queridas</h2>
+					<button type="button" class="btn-ghost" id="fv-refresh" data-refresh="favs">↻ Atualizar</button>
 				</div>
-				<table class="tracks">
+
+				<div class="tabs" id="fv-tabs">
+					<button type="button" class="tab on" data-tab="local" id="fv-tab-local">Local</button>
+					<button type="button" class="tab" data-tab="online" id="fv-tab-online">Online (…)</button>
+				</div>
+
+				<div class="tab-panel on" id="fv-panel-local">
+					<table class="tracks">
 					<thead>
 						<tr>
 							<th style="width: 28px"></th>
@@ -2194,6 +2271,31 @@
 					</thead>
 					<tbody id="t-favs"></tbody>
 				</table>
+				</div>
+
+				<div class="tab-panel" id="fv-panel-online">
+					<div class="sec-h">
+						<span id="on-fav-contagem" style="color: var(--mut); font-size: 12px"></span>
+						<span id="on-fav-prog" style="color: var(--mut); font-size: 12px"></span>
+						<button type="button" class="btn-ghost" id="on-fav-parar" style="display: none; margin-left: auto">Parar</button>
+						<button type="button" class="dl" id="on-fav-tudo" style="margin-left: auto"><svg class="i sm"><use href="#i-download" /></svg>Baixar todas</button>
+					</div>
+					<table class="tracks">
+						<thead>
+							<tr>
+								<th style="width: 40px">#</th>
+								<th>Título</th>
+								<th>Álbum</th>
+								<th style="width: 60px">Dur.</th>
+								<th style="width: 130px"></th>
+							</tr>
+						</thead>
+						<tbody id="t-online-fav"></tbody>
+					</table>
+					<div style="margin: 12px 0 28px">
+						<button type="button" class="btn-ghost" id="on-fav-mais" style="display: none">Carregar mais</button>
+					</div>
+				</div>
 			</section>
 
 			<!-- VIEW: Playlists (tabela) -->
@@ -2203,7 +2305,14 @@
 					<button type="button" class="btn-ghost" data-refresh="playlists">↻ Atualizar</button>
 					<button type="button" class="dl" id="pl-nova">+ Nova playlist</button>
 				</div>
-				<div class="filtro-linha">
+
+				<div class="tabs" id="pl-tabs">
+					<button type="button" class="tab on" data-tab="local" id="pl-tab-local">Local</button>
+					<button type="button" class="tab" data-tab="online" id="pl-tab-online">Online (…)</button>
+				</div>
+
+				<div class="tab-panel on" id="pl-panel-local">
+					<div class="filtro-linha">
 					<div class="search">
 						<svg class="i sm">
 							<use href="#i-search" />
@@ -2224,6 +2333,33 @@
 					</thead>
 					<tbody id="t-playlists-body"></tbody>
 				</table>
+				</div>
+
+				<div class="tab-panel" id="pl-panel-online">
+					<div class="sec-h">
+						<span id="on-pl-contagem" style="color: var(--mut); font-size: 12px"></span>
+						<select id="on-pl-filtro" class="on-select">
+							<option value="todas">Todas</option>
+							<option value="minhas">Criadas por mim</option>
+							<option value="seguindo">Que eu sigo</option>
+						</select>
+						<button type="button" class="dl" id="on-pl-tudo" style="margin-left: auto"><svg class="i sm"><use href="#i-download" /></svg>Baixar todas</button>
+					</div>
+					<table class="tracks">
+						<thead>
+							<tr>
+								<th>Playlist</th>
+								<th style="width: 110px">Origem</th>
+								<th style="width: 80px">Faixas</th>
+								<th style="width: 170px"></th>
+							</tr>
+						</thead>
+						<tbody id="t-online-pl"></tbody>
+					</table>
+					<div style="margin: 12px 0 28px">
+						<button type="button" class="btn-ghost" id="on-pl-mais" style="display: none">Carregar mais</button>
+					</div>
+				</div>
 			</section>
 
 			<!-- VIEW: Álbuns -->
@@ -2232,7 +2368,24 @@
 					<h2>Álbuns</h2>
 					<button type="button" class="btn-ghost" data-refresh="albums">↻ Atualizar</button>
 				</div>
-				<div class="grid" id="g-lib-albums"></div>
+				<div class="tabs" id="al-tabs">
+					<button type="button" class="tab on" data-tab="local" id="al-tab-local">Local</button>
+					<button type="button" class="tab" data-tab="online" id="al-tab-online">Online (…)</button>
+				</div>
+
+				<div class="tab-panel on" id="al-panel-local">
+					<div class="grid" id="g-lib-albums"></div>
+				</div>
+
+				<div class="tab-panel" id="al-panel-online">
+					<div class="sec-h">
+						<span id="on-al-contagem" style="color: var(--mut); font-size: 12px"></span>
+					</div>
+					<div class="grid" id="g-online-albums"></div>
+					<div style="margin: 12px 0 28px">
+						<button type="button" class="btn-ghost" id="on-al-mais" style="display: none">Carregar mais</button>
+					</div>
+				</div>
 			</section>
 
 			<!-- VIEW: Artistas -->

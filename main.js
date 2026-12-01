@@ -284,29 +284,63 @@ ipcMain.handle('api:searchAlbums', async (event, { query }) => {
   }
 });
 
+// Álbuns removidos/indisponíveis no catálogo público respondem "no data"
+// (DataException 800), mas continuam na biblioteca da conta. Nesses casos
+// caímos no gw-light (autenticado pelo ARL), como já é feito nas playlists privadas.
 ipcMain.handle('api:albumTracks', async (event, { id }) => {
   if (!/^\d+$/.test(String(id))) return { ok: false, error: 'id de álbum inválido' };
+  let erroPublico = '';
   try {
     const res = await fetch(`https://api.deezer.com/album/${id}/tracks?limit=100`);
-    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
-    const json = await res.json();
-    if (json.error) return { ok: false, error: json.error.message || 'erro do Deezer' };
-    return { ok: true, data: json.data || [] };
+    if (!res.ok) {
+      erroPublico = `HTTP ${res.status}`;
+    } else {
+      const json = await res.json();
+      if (json.error) erroPublico = json.error.message || 'erro do Deezer';
+      else return { ok: true, data: json.data || [] };
+    }
   } catch (e) {
-    return { ok: false, error: e.message };
+    erroPublico = e.message;
+  }
+
+  try {
+    const g = await gwAlbum(id);
+    if (g.tracks.length) {
+      await completarFaixas(g.tracks);
+      // Sem preview mesmo após procurar versão equivalente: a faixa não existe no
+      // catálogo público (o downloader também leva 404), então marcamos indisponível.
+      for (const t of g.tracks) {
+        if (!t.preview) t.indisponivel = true;
+      }
+      return { ok: true, data: g.tracks };
+    }
+    return { ok: false, error: `${erroPublico} | gw: álbum sem faixas` };
+  } catch (e) {
+    return { ok: false, error: `${erroPublico} | gw: ${gwMascarar(e && e.message ? e.message : e)}` };
   }
 });
 
 ipcMain.handle('api:albumInfo', async (event, { id }) => {
   if (!/^\d+$/.test(String(id))) return { ok: false, error: 'id de álbum inválido' };
+  let erroPublico = '';
   try {
     const res = await fetch(`https://api.deezer.com/album/${id}`);
-    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
-    const json = await res.json();
-    if (json.error) return { ok: false, error: json.error.message || 'erro do Deezer' };
-    return { ok: true, data: json };
+    if (!res.ok) {
+      erroPublico = `HTTP ${res.status}`;
+    } else {
+      const json = await res.json();
+      if (json.error) erroPublico = json.error.message || 'erro do Deezer';
+      else return { ok: true, data: json };
+    }
   } catch (e) {
-    return { ok: false, error: e.message };
+    erroPublico = e.message;
+  }
+
+  try {
+    const g = await gwAlbum(id);
+    return { ok: true, data: g.info };
+  } catch (e) {
+    return { ok: false, error: `${erroPublico} | gw: ${gwMascarar(e && e.message ? e.message : e)}` };
   }
 });
 
@@ -371,7 +405,8 @@ ipcMain.handle('api:artistByName', async (event, { name }) => {
   }
 });
 
-ipcMain.handle('api:playlistTracks', async (event, { id }) => {
+// Leitura pela API pública (playlist pública). Falha em playlist privada.
+async function playlistTracksPublica(id) {
   if (!/^\d+$/.test(String(id))) return { ok: false, error: 'id de playlist inválido' };
   try {
     const base = `https://api.deezer.com/playlist/${id}`;
@@ -408,7 +443,322 @@ ipcMain.handle('api:playlistTracks', async (event, { id }) => {
   } catch (e) {
     return { ok: false, error: e.message };
   }
+}
+
+// Playlist privada: cai no gw-light (autenticado pelo ARL).
+ipcMain.handle('api:playlistTracks', async (event, { id }) => {
+  const r = await playlistTracksPublica(id);
+  if (r.ok) {
+    await completarFaixas(r.data.tracks);
+    return r;
+  }
+  if (!/^\d+$/.test(String(id))) return r;
+  try {
+    const data = await gwPlaylistTracks(id);
+    await completarFaixas(data.tracks);
+    return { ok: true, data };
+  } catch (e) {
+    const m = gwMascarar(e && e.message ? e.message : e);
+    return { ok: false, error: `${r.error} | gw: ${m}` };
+  }
 });
+
+// Álbum via gw, no mesmo formato da API pública (info + faixas), para o renderer
+// não precisar saber de onde veio.
+// 1) deezer.pageAlbum  2) song.getListByAlbum (se a 1ª falhar ou vier sem faixas)
+async function gwAlbum(id) {
+  const aid = String(id);
+  let d = null;
+  let lista = [];
+
+  try {
+    const r = await gwCall('deezer.pageAlbum', { alb_id: aid, lang: 'en', nb: 500, start: 0, tags: true });
+    d = (r && r.DATA) || null;
+    lista = (r && r.SONGS && r.SONGS.data) || [];
+  } catch (e) {
+    d = null;
+    lista = [];
+  }
+
+  if (!lista.length) {
+    const r = await gwCall('song.getListByAlbum', { alb_id: aid, nb: 500, start: 0 });
+    lista = (r && r.data) || [];
+  }
+  if (!d && !lista.length) throw new Error('álbum inacessível');
+
+  const ref = d || lista[0] || {};
+  const capaHash = ref.ALB_PICTURE || (lista[0] && lista[0].ALB_PICTURE) || '';
+  const artNome = ref.ART_NAME || (lista[0] && lista[0].ART_NAME) || '';
+  const artId = ref.ART_ID || (lista[0] && lista[0].ART_ID) || 0;
+  const albTitulo = ref.ALB_TITLE || (lista[0] && lista[0].ALB_TITLE) || '';
+  const data = ((d && (d.PHYSICAL_RELEASE_DATE || d.ORIGINAL_RELEASE_DATE || d.DIGITAL_RELEASE_DATE)) || '')
+    .toString().slice(0, 10);
+  const nb = Number(d && d.NUMBER_TRACK) || lista.length;
+
+  const info = {
+    id: Number(aid),
+    title: albTitulo,
+    cover_big: dzImg('cover', capaHash, 500),
+    cover_medium: dzImg('cover', capaHash, 250),
+    nb_tracks: nb,
+    release_date: data,
+    artist: { id: Number(artId) || 0, name: artNome }
+  };
+
+  const tracks = lista.map((t, i) => ({
+    id: String(t.SNG_ID),
+    title: (t.SNG_TITLE || '') + (t.VERSION ? ' ' + t.VERSION : ''),
+    artist: { id: Number(t.ART_ID) || 0, name: t.ART_NAME || artNome },
+    album: { id: Number(aid), title: t.ALB_TITLE || albTitulo },
+    track_position: Number(t.TRACK_NUMBER) || i + 1,
+    disk_number: Number(t.DISK_NUMBER) || 1,
+    duration: Number(t.DURATION) || 0,
+    preview: ''          // o gw não traz o preview de 30s: completarFaixas() busca depois
+  }));
+
+  return { info, tracks };
+}
+
+// Capa de verdade x placeholder do CDN: para hash sem imagem o CDN responde 200 com um
+// quadrado cinza, que o <img> considera "carregado". Aqui baixamos os bytes (o renderer não
+// pode: CORS) e rejeitamos o que for igual ao placeholder daquele tamanho ou minúsculo.
+const capaValidaCache = new Map();   // url -> boolean
+const capaPlaceholder = new Map();   // "250x250" -> Buffer | null
+
+async function placeholderDoTamanho(tam) {
+  if (capaPlaceholder.has(tam)) return capaPlaceholder.get(tam);
+  let buf = null;
+  try {
+    const url = `https://cdn-images.dzcdn.net/images/cover/00000000000000000000000000000000/${tam}-000000-80-0-0.jpg`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    if (res.ok) buf = Buffer.from(await res.arrayBuffer());
+  } catch (e) { /* sem placeholder de referência: vale só o tamanho mínimo */ }
+  capaPlaceholder.set(tam, buf);
+  return buf;
+}
+
+async function capaValida(url) {
+  const u = String(url || '');
+  if (!/^https:\/\/cdn-images\.dzcdn\.net\/images\//.test(u)) return false;
+  if (capaValidaCache.has(u)) return capaValidaCache.get(u);
+  let ok = false;
+  try {
+    const res = await fetch(u, { signal: AbortSignal.timeout(8000) });
+    if (res.ok) {
+      const buf = Buffer.from(await res.arrayBuffer());
+      const tam = (u.match(/\/(\d+x\d+)-/) || [])[1] || '250x250';
+      const ph = await placeholderDoTamanho(tam);
+      ok = buf.length > 2000 && !(ph && ph.equals(buf));
+    }
+  } catch (e) { ok = false; }
+  capaValidaCache.set(u, ok);
+  return ok;
+}
+
+ipcMain.handle('cover:valida', async (event, { url }) => capaValida(url));
+
+// DEBUG (só fora do app empacotado): resposta crua do gw para uma faixa.
+// No Console do DevTools:  await window.api.debugGwTrack("3404945441")
+ipcMain.handle('debug:gwTrack', async (event, { id }) => {
+  if (app.isPackaged) return { ok: false, error: 'só em modo dev' };
+  if (!/^\d+$/.test(String(id))) return { ok: false, error: 'id inválido' };
+  try {
+    const r = await gwCall('song.getListData', { sng_ids: [String(id)] });
+    const t = r && r.data && r.data[0];
+    if (!t) return { ok: true, data: null };
+    const { TRACK_TOKEN, ...resto } = t;   // não expõe o token
+    return { ok: true, data: resto };
+  } catch (e) {
+    return perfilErro(e);
+  }
+});
+
+// Faixas de uma playlist via gw (mesmo formato do api:playlistTracks).
+// 1) deezer.pagePlaylist  2) playlist.getSongs (se a 1ª falhar ou vier vazia)
+async function gwPlaylistTracks(id) {
+  const pid = String(id);
+  let titulo = '';
+  let lista = [];
+
+  try {
+    const vistos = new Set();
+    let total = Infinity;
+    for (let start = 0; start < MAX_TRACKS && vistos.size < total; start += 100) {
+      const r = await gwCall('deezer.pagePlaylist', { playlist_id: pid, lang: 'en', nb: 100, start, tags: true });
+      if (start === 0) titulo = (r && r.DATA && r.DATA.TITLE) || '';
+      const songs = (r && r.SONGS) || {};
+      const pagina = songs.data || [];
+      total = Number(songs.total) || pagina.length;
+      const antes = vistos.size;
+      for (const t of pagina) {
+        if (vistos.has(String(t.SNG_ID))) continue;
+        vistos.add(String(t.SNG_ID));
+        lista.push(t);
+      }
+      if (!pagina.length || vistos.size === antes) break;   // fim, ou o gw ignorou `start`
+    }
+  } catch (e) {
+    lista = [];
+  }
+
+  if (!lista.length) {
+    const r = await gwCall('playlist.getSongs', { playlist_id: pid, nb: 2000, start: 0 });
+    lista = (r && r.data) || [];
+  }
+  if (!titulo) {
+    const p = perfilCache.playlists && perfilCache.playlists.itens.find((x) => x.id === pid);
+    titulo = (p && p.title) || '';
+  }
+  if (!lista.length && !titulo) throw new Error('playlist vazia ou inacessível');
+
+  const tracks = lista.map(mapTrackGw).map((t) => ({
+    id: t.id,
+    title: t.title,
+    artist: t.artist,
+    artistId: t.artistId || 0,
+    album: t.album,
+    albumId: t.albumId || 0,
+    cover: t.cover,
+    duration: t.duration,
+    preview: ''          // o gw não traz o preview de 30s: completarFaixas() busca depois
+  }));
+  return { title: titulo, releaseDate: '', tracks };
+}
+
+// Completa as faixas SEM preview. A faixa é pública mesmo que a playlist seja privada:
+//  1) busca o preview em /track/{id};
+//  2) se a faixa está indisponível (readable:false, sem preview), procura outra
+//     versão tocável pelo ISRC (/track/isrc:XXXX) e substitui id/álbum/capa/preview;
+//  3) sem versão tocável, marca `indisponivel: true`.
+const normTxt = (s) =>
+  String(s || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\(.*?\)|\[.*?\]/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+
+// Troca a faixa pela versão tocável encontrada (mantém o álbum original quando
+// a faixa já vem no formato { album: {id,title} }).
+function aplicarAlt(t, alt) {
+  t.id = String(alt.id);
+  t.preview = alt.preview;
+  t.substituida = true;
+  delete t.indisponivel;
+  if (alt.album && !(t.album && typeof t.album === 'object')) {
+    t.album = alt.album.title || t.album;
+    t.albumId = alt.album.id || t.albumId;
+    t.cover = alt.album.cover_medium || alt.album.cover_small || t.cover;
+  }
+}
+
+// Procura no catálogo público a mesma música, em etapas cada vez mais frouxas:
+//  1) artist:"X" track:"Y"   2) busca livre "X Y"   3) só o título
+// Compara título (sem parênteses/acentos) e artista (um contém o outro).
+// Duração: prefere ±5s, mas aceita outra duração na última tentativa.
+// Deixa em t.motivo o que aconteceu (aparece no tooltip de "Indisponível").
+async function buscarEquivalente(t) {
+  const titulo = String(t.title || '');
+  const artista = typeof t.artist === 'string' ? t.artist : (t.artist && t.artist.name) || '';
+  if (!titulo) return null;
+
+  const limpa = (x) => x.replace(/"/g, '');
+  const alvo = normTxt(titulo);
+  const art = normTxt(artista);
+  const dur = Number(t.duration) || 0;
+  const tentativas = [];
+  if (artista) tentativas.push(`artist:"${limpa(artista)}" track:"${limpa(titulo)}"`);
+  if (artista) tentativas.push(`${limpa(artista)} ${limpa(titulo)}`);
+  tentativas.push(`track:"${limpa(titulo)}"`);
+
+  let vistos = 0;
+  let semPreview = 0;
+  for (const q of tentativas) {
+    const r = await deezerPublic(`/search/track?q=${encodeURIComponent(q)}&limit=25`);
+    const lista = (r.ok && r.data && r.data.data) || [];
+    vistos += lista.length;
+
+    const bons = lista.filter((c) => {
+      if (!c || !c.id) return false;
+      const ct = normTxt(c.title);
+      if (!ct || !(ct === alvo || ct.includes(alvo) || alvo.includes(ct))) return false;
+      const ca = normTxt(c.artist && c.artist.name);
+      if (art && ca && !(ca.includes(art) || art.includes(ca))) return false;
+      return true;
+    });
+    const tocaveis = bons.filter((c) => c.readable !== false && c.preview);
+    semPreview += bons.length - tocaveis.length;
+
+    const exata = tocaveis.find((c) => !dur || !c.duration || Math.abs(c.duration - dur) <= 5);
+    if (exata) return exata;
+    if (tocaveis.length && q === tentativas[tentativas.length - 1]) return tocaveis[0];
+  }
+
+  t.motivo = vistos
+    ? `Nenhuma versão tocável encontrada (${vistos} resultado(s) na busca${semPreview ? `, ${semPreview} parecido(s) sem preview` : ''})`
+    : 'Não existe no catálogo público (busca sem resultados)';
+  return null;
+}
+
+async function completarFaixas(tracks, concorrencia = 10) {
+  const pendentes = tracks.filter((t) => !t.preview);
+  let i = 0;
+  const worker = async () => {
+    while (i < pendentes.length) {
+      const t = pendentes[i++];
+      try {
+        const r = await deezerPublic(`/track/${t.id}`);
+        if (!r.ok || !r.data) continue;                       // não deu para saber: deixa como está
+        if (r.data.preview) { t.preview = r.data.preview; continue; }
+
+        let alt = null;
+        if (r.data.isrc) {
+          const a = await deezerPublic(`/track/isrc:${r.data.isrc}`);
+          if (a.ok && a.data && a.data.id && a.data.readable && a.data.preview) alt = a.data;
+        }
+        if (alt) aplicarAlt(t, alt);
+        else t.indisponivel = true;
+      } catch (e) {
+        /* fica como está */
+      }
+
+      // Sem preview: usa a versão que o próprio Deezer toca (FALLBACK do gw) ou o
+      // mesmo ISRC. É o caso de faixa "removida" que continua tocando na conta.
+      let idsTestados = 0;
+      if (!t.preview) {
+        try {
+          const alts = await idsAlternativos(String(t.id));
+          idsTestados = alts.length;
+          for (const alt of alts) {
+            const r = await deezerPublic(`/track/${alt}`);
+            if (r.ok && r.data && r.data.preview) {
+              aplicarAlt(t, r.data);
+              break;
+            }
+          }
+        } catch (e) {
+          /* segue para a busca por nome */
+        }
+      }
+
+      // Ainda sem preview: procura a mesma música em outro lançamento pelo
+      // artista + título + duração.
+      if (!t.preview) {
+        try {
+          const alt = await buscarEquivalente(t);
+          if (alt) aplicarAlt(t, alt);
+        } catch (e) {
+          /* fica como está */
+        }
+        if (!t.preview) {
+          t.motivo = (t.motivo || '') + ` · IDs alternativos (gw/ISRC) testados: ${idsTestados}`;
+        }
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concorrencia, pendentes.length) }, worker));
+}
 
 function captureDeezerArl() {
   return new Promise((resolve) => {
@@ -568,6 +918,364 @@ ipcMain.handle('deezer:sessao', (event, opts) => checarSessao({ forcar: !!(opts 
 ipcMain.handle('deezer:requireSession', async (event, opts) => {
   const status = await checarSessao({ forcar: !!(opts && opts.forcar) });
   return { ok: status === 'ok', status };
+});
+
+// ============================================================================
+// ===== Perfil online (API privada gw-light, autenticada pelo ARL) ===========
+// ============================================================================
+// A API pública responde "profile is private" para esta conta, então playlists
+// e favoritas vêm do gw-light (o mesmo endpoint que o site usa).
+// Rotas CONFIRMADAS pelo debug:gw: deezer.getUserData, deezer.pageProfile
+// (tab playlists) e song.getFavoriteIds.
+// Rota ainda NÃO sondada (por isso tem fallback): song.getListData (detalhes
+// das favoritas; se falhar, cai na API pública /track/{id}).
+const GW_URL = 'https://www.deezer.com/ajax/gw-light.php';
+const GW_TTL = 10 * 60 * 1000;      // vida da sessão (token + cookies)
+const PERFIL_TTL = 5 * 60 * 1000;   // cache de playlists / ids de favoritas
+
+let gwSessao = null;      // { arl, cookies, token, userId, at }
+let gwSessaoVoo = null;   // promise em andamento (evita 2 getUserData em paralelo)
+const perfilCache = { arl: '', playlists: null, playlistsAt: 0, favs: null, favsAt: 0, albums: null, albumsAt: 0 };
+
+const gwTemErro = (j) => {
+  const e = j && j.error;
+  return Array.isArray(e) ? e.length > 0 : !!(e && Object.keys(e).length);
+};
+
+function gwMascarar(msg) {
+  const arl = servidor && servidor.getArl();
+  const t = String(msg || '');
+  return arl ? t.split(arl).join('***') : t;
+}
+
+function perfilErro(e) {
+  const m = gwMascarar(e && e.message ? e.message : e);
+  if (m === 'sem-arl' || m === 'sessao-expirada') return { ok: false, error: 'sessao-expirada' };
+  return { ok: false, error: m };
+}
+
+// URL de imagem do CDN do Deezer: tipo = cover | playlist | user | artist
+const dzImg = (tipo, hash, tam = 250) =>
+  hash ? `https://cdn-images.dzcdn.net/images/${tipo}/${hash}/${tam}x${tam}-000000-80-0-0.jpg` : '';
+
+async function gwFetch(method, body, token, cookies) {
+  const url = `${GW_URL}?method=${method}&input=3&api_version=1.0&api_token=${encodeURIComponent(token || '')}`;
+  const res = await fetch(url, {
+    method: body ? 'POST' : 'GET',
+    headers: {
+      Cookie: Object.entries(cookies).map(([k, v]) => k + '=' + v).join('; '),
+      'User-Agent': 'Mozilla/5.0',
+      'Content-Type': 'application/json'
+    },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(15000)
+  });
+  const lista = (res.headers.getSetCookie && res.headers.getSetCookie()) || [];
+  for (const c of lista) {
+    const kv = c.split(';')[0];
+    const i = kv.indexOf('=');
+    if (i > 0) cookies[kv.slice(0, i).trim()] = kv.slice(i + 1).trim();
+  }
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return res.json();
+}
+
+function gwSessaoGarantir(forcar = false) {
+  const arl = servidor && servidor.getArl();
+  if (!arl) return Promise.reject(new Error('sem-arl'));
+  if (!forcar && gwSessao && gwSessao.arl === arl && Date.now() - gwSessao.at < GW_TTL) {
+    return Promise.resolve(gwSessao);
+  }
+  if (!forcar && gwSessaoVoo) return gwSessaoVoo;
+
+  const p = (async () => {
+    const cookies = { arl };
+    const json = await gwFetch('deezer.getUserData', null, '', cookies);
+    const res = json && json.results;
+    const uid = Number(res && res.USER && res.USER.USER_ID);
+    if (!Number.isFinite(uid) || uid <= 0 || !res.checkForm) throw new Error('sessao-expirada');
+    gwSessao = { arl, cookies, token: res.checkForm, userId: String(uid), at: Date.now() };
+    return gwSessao;
+  })();
+  const limpar = () => { gwSessaoVoo = null; };
+  gwSessaoVoo = p;
+  p.then(limpar, limpar);
+  return p;
+}
+
+// Chama um método do gw. Se vier erro, renova a sessão e tenta mais uma vez.
+async function gwCall(method, body) {
+  for (let tentativa = 0; ; tentativa++) {
+    const s = await gwSessaoGarantir(tentativa > 0);
+    const json = await gwFetch(method, body, s.token, s.cookies);
+    if (!gwTemErro(json)) return json.results;
+    if (tentativa >= 1) {
+      throw new Error(`gw ${method}: ` + gwMascarar(JSON.stringify(json.error)).slice(0, 200));
+    }
+  }
+}
+
+function perfilCacheOk(chave) {
+  const arl = (servidor && servidor.getArl()) || '';
+  if (perfilCache.arl !== arl) {            // trocou de conta/ARL: descarta tudo
+    perfilCache.arl = arl;
+    perfilCache.playlists = perfilCache.favs = perfilCache.albums = null;
+    perfilCache.playlistsAt = perfilCache.favsAt = perfilCache.albumsAt = 0;
+  }
+  return !!perfilCache[chave] && Date.now() - perfilCache[chave + 'At'] < PERFIL_TTL;
+}
+
+// ---- Playlists do perfil (criadas por mim + que sigo) -----------------------
+async function perfilPlaylistsCarregar(forcar) {
+  if (!forcar && perfilCacheOk('playlists')) return perfilCache.playlists;
+  const s = await gwSessaoGarantir();
+  const r = await gwCall('deezer.pageProfile', { user_id: s.userId, tab: 'playlists', nb: 500 });
+  const tab = r && r.TAB && r.TAB.playlists;
+  const dados = (r && r.DATA) || {};
+  const u = dados.USER || {};
+
+  const itens = ((tab && tab.data) || []).map((p) => ({
+    id: String(p.PLAYLIST_ID),
+    title: p.TITLE || '',
+    nbTracks: Number(p.NB_SONG) || 0,
+    cover: dzImg(p.PICTURE_TYPE || 'playlist', p.PLAYLIST_PICTURE),
+    owner: p.PARENT_USERNAME || '',
+    minha: String(p.PARENT_USER_ID) === s.userId
+  }));
+
+  const resultado = {
+    user: {
+      id: s.userId,
+      nome: u.DISPLAY_NAME || u.BLOG_NAME || '',
+      foto: dzImg('user', u.USER_PICTURE, 120),
+      seguidores: Number(dados.NB_FOLLOWER) || 0,
+      seguindo: Number(dados.NB_FOLLOWING) || 0
+    },
+    itens
+  };
+  perfilCache.playlists = resultado;
+  perfilCache.playlistsAt = Date.now();
+  return resultado;
+}
+
+ipcMain.handle('profile:playlists', async (event, { index = 0, limit = 20, filtro = 'todas', forcar = false } = {}) => {
+  try {
+    const d = await perfilPlaylistsCarregar(!!forcar);
+    let lista = d.itens;
+    if (filtro === 'minhas') lista = lista.filter((p) => p.minha);
+    else if (filtro === 'seguindo') lista = lista.filter((p) => !p.minha);
+
+    const i = Math.max(0, Number(index) || 0);
+    const l = Math.min(100, Math.max(1, Number(limit) || 20));
+    return {
+      ok: true,
+      data: {
+        user: d.user,
+        total: lista.length,
+        totalGeral: d.itens.length,
+        items: lista.slice(i, i + l),
+        hasMore: i + l < lista.length
+      }
+    };
+  } catch (e) {
+    return perfilErro(e);
+  }
+});
+
+// ---- Álbuns favoritados do perfil --------------------------------------------
+async function perfilAlbunsCarregar(forcar) {
+  if (!forcar && perfilCacheOk('albums')) return perfilCache.albums;
+  const s = await gwSessaoGarantir();
+  const r = await gwCall('deezer.pageProfile', { user_id: s.userId, tab: 'albums', nb: 500 });
+  const tab = r && r.TAB && r.TAB.albums;
+
+  const itens = ((tab && tab.data) || [])
+    .map((a) => ({
+      id: String(a.ALB_ID || ''),
+      title: a.ALB_TITLE || '',
+      artist: a.ART_NAME || '',
+      cover: dzImg('cover', a.ALB_PICTURE),
+      nbTracks: Number(a.NUMBER_TRACK ?? a.NB_SONG ?? a.NB_TRACK) || 0
+    }))
+    .filter((a) => /^\d+$/.test(a.id));
+
+  perfilCache.albums = { itens };
+  perfilCache.albumsAt = Date.now();
+  return perfilCache.albums;
+}
+
+ipcMain.handle('profile:albums', async (event, { index = 0, limit = 20, forcar = false } = {}) => {
+  try {
+    const d = await perfilAlbunsCarregar(!!forcar);
+    const i = Math.max(0, Number(index) || 0);
+    const l = Math.min(100, Math.max(1, Number(limit) || 20));
+    return {
+      ok: true,
+      data: {
+        total: d.itens.length,
+        totalGeral: d.itens.length,
+        items: d.itens.slice(i, i + l),
+        hasMore: i + l < d.itens.length
+      }
+    };
+  } catch (e) {
+    return perfilErro(e);
+  }
+});
+
+// ---- Favoritas do perfil -----------------------------------------------------
+const mapTrackGw = (t) => ({
+  id: String(t.SNG_ID),
+  title: (t.SNG_TITLE || '') + (t.VERSION ? ' ' + t.VERSION : ''),
+  artist: t.ART_NAME || '',
+  artistId: String(t.ART_ID || ''),
+  album: t.ALB_TITLE || '',
+  albumId: String(t.ALB_ID || ''),
+  cover: dzImg('cover', t.ALB_PICTURE),
+  duration: Number(t.DURATION) || 0
+});
+
+const mapTrackPublica = (t) => ({
+  id: String(t.id),
+  title: t.title || '',
+  artist: (t.artist && t.artist.name) || '',
+  artistId: String((t.artist && t.artist.id) || ''),
+  album: (t.album && t.album.title) || '',
+  albumId: String((t.album && t.album.id) || ''),
+  cover: (t.album && (t.album.cover_medium || t.album.cover)) || '',
+  duration: Number(t.duration) || 0,
+  preview: t.preview || ''
+});
+
+// Todos os ids favoritos, do mais recente para o mais antigo.
+// (paginamos até juntar tudo; se o gw ignorar `start`, paramos sem loop infinito)
+async function perfilFavIds(forcar) {
+  if (!forcar && perfilCacheOk('favs')) return perfilCache.favs;
+  const NB = 500;
+  const vistos = new Map();
+  let start = 0;
+  let total = Infinity;
+  while (vistos.size < total && start < 20000) {
+    const r = await gwCall('song.getFavoriteIds', { nb: NB, start });
+    const data = Array.isArray(r && r.data) ? r.data : [];
+    total = Number(r && r.total) || start + data.length;
+    const antes = vistos.size;
+    for (const f of data) vistos.set(String(f.SNG_ID), Number(f.DATE_FAVORITE) || 0);
+    if (data.length < NB || vistos.size === antes) break;
+    start += data.length;
+  }
+  const ids = [...vistos.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id);
+  const resultado = { ids, total: Math.max(ids.length, Number.isFinite(total) ? total : 0) };
+  perfilCache.favs = resultado;
+  perfilCache.favsAt = Date.now();
+  return resultado;
+}
+
+// Faixa indisponível no ID salvo (404): procura outra versão tocável da mesma música
+// 1) FALLBACK do gw (o ID que o próprio Deezer usa para tocar)  2) mesmo ISRC na API pública
+async function idsAlternativos(fid) {
+  const alts = [];
+  const add = (x) => {
+    const v = String((x && x.id) || x || '');
+    if (/^\d+$/.test(v) && v !== fid && !alts.includes(v)) alts.push(v);
+  };
+  let isrc = '';
+  try {
+    const r = await gwCall('song.getListData', { sng_ids: [fid] });
+    const t = r && r.data && r.data[0];
+    if (t) {
+      if (t.FALLBACK && t.FALLBACK.SNG_ID) add(t.FALLBACK.SNG_ID);
+      isrc = t.ISRC || '';
+    }
+  } catch (e) { /* segue */ }
+  try {
+    if (!isrc) {
+      const r = await deezerPublic(`/track/${fid}`);
+      if (r.ok && r.data && r.data.isrc) isrc = r.data.isrc;
+    }
+    if (isrc) {
+      const a = await deezerPublic(`/track/isrc:${isrc}`);
+      if (a.ok && a.data && a.data.id) add(a.data.id);
+    }
+  } catch (e) { /* segue */ }
+  return alts;
+}
+
+// Detalhes (título, artista, capa...) de uma página de ids.
+async function perfilFavDetalhes(ids) {
+  const porId = new Map();
+  try {
+    const r = await gwCall('song.getListData', { sng_ids: ids });
+    for (const t of (r && r.data) || []) porId.set(String(t.SNG_ID), mapTrackGw(t));
+  } catch (e) {
+    /* cai no fallback da API pública abaixo */
+  }
+  const faltam = ids.filter((id) => !porId.has(id));
+  if (faltam.length) {
+    const rs = await Promise.allSettled(faltam.map((id) => deezerPublic(`/track/${id}`)));
+    rs.forEach((x, k) => {
+      if (x.status === 'fulfilled' && x.value.ok) porId.set(faltam[k], mapTrackPublica(x.value.data));
+    });
+  }
+  // DEMO (preview de 30s): o gw não traz, busca na API pública
+  const semPreview = [...porId.values()].filter((t) => !t.preview);
+  await Promise.allSettled(
+    semPreview.map(async (t) => {
+      const r = await deezerPublic(`/track/${t.id}`);
+      if (r.ok && r.data && r.data.preview) t.preview = r.data.preview;
+    })
+  );
+  // Sem DEMO = ID antigo/indisponível (a capa do gw também costuma estar quebrada):
+  // pega DEMO e capa da versão alternativa. O id original é mantido. Poucas por vez (limite da API).
+  const semDemo = [...porId.values()].filter((t) => !t.preview);
+  let k = 0;
+  const worker = async () => {
+    while (k < semDemo.length) {
+      const t = semDemo[k++];
+      try {
+        const alts = await idsAlternativos(t.id);
+        if (organizerRef) {
+          const offSet = new Set(organizerRef.idsOffline().map(String));
+          const hit = alts.find((a) => offSet.has(String(a)));
+          if (hit) t.idLocal = hit; // já baixada por uma versão alternativa
+        }
+        for (const alt of alts) {
+          const r = await deezerPublic(`/track/${alt}`);
+          if (!r.ok || !r.data || !r.data.preview) continue;
+          t.preview = r.data.preview;
+          if (r.data.album) t.cover = r.data.album.cover_medium || r.data.album.cover || t.cover;
+          break;
+        }
+      } catch (e) { /* fica como está */ }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, semDemo.length) }, worker));
+  return ids.map((id) => porId.get(id)).filter(Boolean);
+}
+
+ipcMain.handle('profile:favorites', async (event, { index = 0, limit = 20, forcar = false } = {}) => {
+  try {
+    const f = await perfilFavIds(!!forcar);
+    const i = Math.max(0, Number(index) || 0);
+    const l = Math.min(100, Math.max(1, Number(limit) || 20));
+    const pagina = f.ids.slice(i, i + l);
+    const tracks = pagina.length ? await perfilFavDetalhes(pagina) : [];
+    const offSet = new Set(organizerRef ? organizerRef.idsOffline().map(String) : []);
+    tracks.forEach((t) => { if (!t.idLocal && offSet.has(String(t.id))) t.idLocal = String(t.id); });
+    return { ok: true, data: { total: f.total, tracks, hasMore: i + l < f.ids.length } };
+  } catch (e) {
+    return perfilErro(e);
+  }
+});
+
+// Só os ids (para "Baixar todas": não precisa buscar título de 700 faixas)
+ipcMain.handle('profile:favoriteIds', async (event, { forcar = false } = {}) => {
+  try {
+    const f = await perfilFavIds(!!forcar);
+    return { ok: true, data: { ids: f.ids, total: f.total } };
+  } catch (e) {
+    return perfilErro(e);
+  }
 });
 
 // ============================================================================
@@ -735,12 +1443,26 @@ app.whenReady().then(() => {
 
   async function ensureOffline(id) {
     const fid = String(id || '');
+    const r = await ensureOfflineId(fid);
+    if (r.ok || r.error === 'sessao-expirada' || r.error === 'id inválido') return r;
+    const alts = await idsAlternativos(fid);
+    for (const alt of alts) {
+      const ra = await ensureOfflineId(alt);
+      if (ra.ok) return { ok: true, id: alt, substituida: true };
+    }
+    return alts.length
+      ? { ok: false, error: `${r.error} (versões alternativas tentadas: ${alts.join(', ')})` }
+      : r;
+  }
+
+  async function ensureOfflineId(id) {
+    const fid = String(id || '');
     if (!/^\d+$/.test(fid)) return { ok: false, error: 'id inválido' };
 
     const sess = await checarSessao();
     if (sess === 'expired') return { ok: false, error: 'sessao-expirada' };
 
-    if (organizer.idsOffline().includes(fid)) return { ok: true };
+    if (organizer.idsOffline().includes(fid)) return { ok: true, id: fid };
 
     const r = await apiCall('/download', {
       type: 'track',
@@ -783,7 +1505,7 @@ app.whenReady().then(() => {
       /* silencioso */
     }
 
-    return { ok: true };
+    return { ok: true, id: fid };
   }
 
   // ===== Favoritos =====
@@ -793,7 +1515,9 @@ app.whenReady().then(() => {
     if (!/^\d+$/.test(fid)) return { ok: false, error: 'id inválido' };
     const eo = await ensureOffline(fid);
     if (!eo.ok) return eo;
-    return organizer.favsAdd(fid);
+    const realId = eo.id || fid;
+    const rf = await organizer.favsAdd(realId);
+    return { ...rf, id: realId };
   });
   ipcMain.handle('favorites:remove', (event, id) => {
     const fid = String(id || '');
@@ -811,7 +1535,7 @@ app.whenReady().then(() => {
     if (!title) return { ok: false, error: 'playlist vazia' };
     const eo = await ensureOffline(fid);
     if (!eo.ok) return eo;
-    return organizer.playlistAddFaixa(title, fid);
+    return organizer.playlistAddFaixa(title, eo.id || fid);
   });
   ipcMain.handle('playlists:removeFaixa', (event, { title, id }) => {
     const fid = String(id || '');

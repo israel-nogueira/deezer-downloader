@@ -10,6 +10,12 @@ contextBridge.exposeInMainWorld('api', {
   win: (action) => ipcRenderer.send('win:control', action),
 
   debugPaths: () => ipcRenderer.invoke('debug:paths'),
+  debugGwTrack: (id) => ipcRenderer.invoke('debug:gwTrack', { id }),
+  coverValida: (url) => ipcRenderer.invoke('cover:valida', { url }),
+  profilePlaylists: (opts) => ipcRenderer.invoke('profile:playlists', opts),
+  profileFavorites: (opts) => ipcRenderer.invoke('profile:favorites', opts),
+  profileFavoriteIds: (opts) => ipcRenderer.invoke('profile:favoriteIds', opts),
+  profileAlbums: (opts) => ipcRenderer.invoke('profile:albums', opts),
 	// ===== Explorar =====
 	exploreChart: () => ipcRenderer.invoke('explore:chart'),
 	exploreChartGenre: (opts) => ipcRenderer.invoke('explore:chartGenre', opts || {}),
