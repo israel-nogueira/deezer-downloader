@@ -8,6 +8,25 @@ const path = require('path');
 const fs = require('fs');
 const createOrganizer = require('./organizer');
 const createServer = require('./server');
+const createLogger = require('./logger');
+
+app.setPath('userData', path.join(app.getPath('appData'), 'Deezer Player'));
+
+const LOG = createLogger(path.join(app.getPath('userData'), 'logs'));
+const lg = LOG.child('main');
+const dlg = LOG.child('download');
+lg.info('logs em ' + LOG.arquivo());
+app.on('child-process-gone', (e, d) => lg.error('child-process-gone', d));
+// Vigia do processo principal: avisa se o loop de eventos ficar bloqueado (I/O síncrono, travamento)
+let _vigiaT = Date.now();
+setInterval(() => {
+  const agora = Date.now();
+  const atraso = agora - _vigiaT - 1000;
+  _vigiaT = agora;
+  if (atraso > 1500) lg.warn(`processo principal bloqueado por ~${atraso}ms`);
+}, 1000);
+process.on('uncaughtException', (e) => lg.error('uncaughtException', e));
+process.on('unhandledRejection', (e) => lg.error('unhandledRejection', e instanceof Error ? e : String(e)));
 
 const MINI_W = 560;
 const MINI_H = 48;
@@ -19,6 +38,8 @@ const NORMAL_H = 800;
 const DEEZER_API = 'https://api.deezer.com';
 const API_TIMEOUT = 15000;
 const MAX_TRACKS = 5000;
+
+app.on('before-quit', () => LOG.fechar());
 
 let janelaPrincipal = null;
 let servidor = null;
@@ -90,7 +111,6 @@ function fecharSplash() {
   }, espera);
 }
 
-app.setPath('userData', path.join(app.getPath('appData'), 'Deezer Player'));
 // ===== Janela: compactar/descompactar =====
 function compactarJanela(win) {
   if (!win || modoMini) return;
@@ -258,7 +278,40 @@ ipcMain.handle('api:playlist', (event, { url, createZip = false }) =>
   })
 );
 
-ipcMain.handle('api:queue', () => apiCall('/queue'));
+// Metadados (faixa/artista/capa) das tarefas iniciadas pelo próprio main (favoritos, playlists...)
+let taskMeta = null;
+const taskMetaArquivo = () => path.join(app.getPath('userData'), 'dl-meta-main.json');
+function taskMetaLer() {
+  if (taskMeta) return taskMeta;
+  try { taskMeta = JSON.parse(fs.readFileSync(taskMetaArquivo(), 'utf8')) || {}; } catch (e) { taskMeta = {}; }
+  return taskMeta;
+}
+async function registrarTaskMeta(taskId, fid) {
+  try {
+    const r = await deezerPublic(`/track/${fid}`);
+    if (!r.ok || !r.data) return;
+    const d = r.data;
+    const cover = d.album && d.album.cover_medium && !String(d.album.cover_medium).includes('d41d8cd98f00b204e9800998ecf8427e')
+      ? d.album.cover_medium : '';
+    const m = taskMetaLer();
+    const entrada = { id: String(fid), type: 'track', title: d.title || '', artist: (d.artist && d.artist.name) || '', cover };
+    m[String(taskId)] = entrada;
+    const chaves = Object.keys(m);
+    if (chaves.length > 1500) chaves.slice(0, chaves.length - 1500).forEach((k) => delete m[k]);
+    fs.writeFileSync(taskMetaArquivo(), JSON.stringify(m));
+    return entrada;
+  } catch (e) { /* silencioso */ }
+  return null;
+}
+
+ipcMain.handle('api:queue', async () => {
+  const q = await apiCall('/queue');
+  if (q && q.ok && Array.isArray(q.data)) {
+    const m = taskMetaLer();
+    q.data = q.data.map((t) => (m[String(t.id)] ? { ...t, meta: m[String(t.id)] } : t));
+  }
+  return q;
+});
 
 ipcMain.handle('api:searchPlaylists', async (event, { query }) => {
   try {
@@ -1165,10 +1218,98 @@ async function perfilFavIds(forcar) {
     start += data.length;
   }
   const ids = [...vistos.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id);
-  const resultado = { ids, total: Math.max(ids.length, Number.isFinite(total) ? total : 0) };
+  const datas = {};
+  vistos.forEach((ts, id) => { if (ts) datas[id] = ts; });
+  const resultado = { ids, datas, total: Math.max(ids.length, Number.isFinite(total) ? total : 0) };
   perfilCache.favs = resultado;
   perfilCache.favsAt = Date.now();
   return resultado;
+}
+
+// Datas em que cada faixa foi favoritada (id -> unix seg), guardadas em disco p/ a aba Local funcionar offline
+const datasArquivo = () => path.join(app.getPath('userData'), 'favoritos-datas.json');
+function datasLer() {
+  try { return JSON.parse(fs.readFileSync(datasArquivo(), 'utf8')) || {}; } catch (e) { return {}; }
+}
+function datasSalvar(datas, locais) {
+  const m = datasLer();
+  for (const [id, ts] of Object.entries(datas || {})) {
+    m[id] = ts;
+    if (locais && locais[id]) m[locais[id]] = ts;
+  }
+  try { fs.writeFileSync(datasArquivo(), JSON.stringify(m)); } catch (e) { dlg.warn('não salvou favoritos-datas.json', e); }
+}
+
+// ID favoritado -> ID que está no disco (o próprio ou o FALLBACK do gw). Só devolve os que existem no disco.
+const fallbackCache = new Map();
+const statusCache = new Map();
+let indispMap = null;
+const indispArquivo = () => path.join(app.getPath('userData'), 'favoritos-indisp.json');
+function indispLer() {
+  if (indispMap) return indispMap;
+  try { indispMap = JSON.parse(fs.readFileSync(indispArquivo(), 'utf8')) || {}; } catch (e) { indispMap = {}; }
+  return indispMap;
+}
+function indispSalvarArquivo() {
+  try { fs.writeFileSync(indispArquivo(), JSON.stringify(indispMap || {})); } catch (e) { /* silencioso */ }
+}
+function indispMarcar(id) {
+  const m = indispLer();
+  if (m[id]) return;
+  m[id] = Date.now();
+  indispSalvarArquivo();
+  dlg.warn(`${id} marcada como INDISPONÍVEL`);
+}
+function indispLimpar(id) {
+  const m = indispLer();
+  if (!m[id]) return;
+  delete m[id];
+  indispSalvarArquivo();
+  dlg.info(`${id} saiu da lista de indisponíveis`);
+}
+let altMap = null;
+const altArquivo = () => path.join(app.getPath('userData'), 'favoritos-alt.json');
+function altLer() {
+  if (altMap) return altMap;
+  try { altMap = JSON.parse(fs.readFileSync(altArquivo(), 'utf8')) || {}; } catch (e) { altMap = {}; }
+  return altMap;
+}
+function altSalvar(orig, alt) {
+  const m = altLer();
+  if (m[orig] === alt) return;
+  m[orig] = alt;
+  try { fs.writeFileSync(altArquivo(), JSON.stringify(m)); } catch (e) { /* silencioso */ }
+}
+async function resolverLocais(ids) {
+  const offSet = new Set(organizerRef ? organizerRef.idsOffline().map(String) : []);
+  const out = {};
+  const faltam = [];
+  for (const raw of ids) {
+    const id = String(raw);
+    if (offSet.has(id)) { out[id] = id; continue; }
+    const salvo = altLer()[id];
+    if (salvo && offSet.has(salvo)) { out[id] = salvo; continue; }
+    if (fallbackCache.has(id)) {
+      const fb = fallbackCache.get(id);
+      if (fb && offSet.has(fb)) out[id] = fb;
+      continue;
+    }
+    faltam.push(id);
+  }
+  for (let i = 0; i < faltam.length; i += 100) {
+    try {
+      const r = await gwCall('song.getListData', { sng_ids: faltam.slice(i, i + 100) });
+      for (const t of (r && r.data) || []) {
+        const id = String(t.SNG_ID);
+        const fb = t.FALLBACK && t.FALLBACK.SNG_ID ? String(t.FALLBACK.SNG_ID) : '';
+        fallbackCache.set(id, fb);
+        statusCache.set(id, Number(t.STATUS));
+        if (fb && offSet.has(fb)) out[id] = fb;
+      }
+    } catch (e) { dlg.warn('resolverLocais: gw falhou', e); }
+  }
+  if (faltam.length) dlg.debug(`resolverLocais: ${ids.length} ids, ${Object.keys(out).length} no disco, ${faltam.length} consultados no gw`);
+  return out;
 }
 
 // Faixa indisponível no ID salvo (404): procura outra versão tocável da mesma música
@@ -1180,12 +1321,17 @@ async function idsAlternativos(fid) {
     if (/^\d+$/.test(v) && v !== fid && !alts.includes(v)) alts.push(v);
   };
   let isrc = '';
+  let titulo = '', artista = '', versao = '', dur = 0;
   try {
     const r = await gwCall('song.getListData', { sng_ids: [fid] });
     const t = r && r.data && r.data[0];
     if (t) {
       if (t.FALLBACK && t.FALLBACK.SNG_ID) add(t.FALLBACK.SNG_ID);
       isrc = t.ISRC || '';
+      titulo = t.SNG_TITLE || '';
+      artista = t.ART_NAME || '';
+      versao = t.VERSION || '';
+      dur = Number(t.DURATION) || 0;
     }
   } catch (e) { /* segue */ }
   try {
@@ -1198,6 +1344,35 @@ async function idsAlternativos(fid) {
       if (a.ok && a.data && a.data.id) add(a.data.id);
     }
   } catch (e) { /* segue */ }
+  // 3) relançamento com outro ISRC/álbum: mesmo título + artista (e versão) na busca pública
+  const norm = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  if (!alts.length && titulo && artista) {
+    try {
+      const q = `artist:"${artista}" track:"${titulo}"`;
+      const s = await deezerPublic(`/search/track?q=${encodeURIComponent(q)}&limit=25`);
+      const lista = (s.ok && s.data && s.data.data) || [];
+      lista
+        .filter((x) => x && x.readable !== false && String(x.id) !== fid
+          && norm(x.title_short || x.title) === norm(titulo)
+          && norm(x.artist && x.artist.name) === norm(artista)
+          && norm(x.title_version) === norm(versao))
+        .sort((a, b) => Math.abs((a.duration || 0) - dur) - Math.abs((b.duration || 0) - dur))
+        .slice(0, 3)
+        .forEach(add);
+    } catch (e) { /* segue */ }
+  }
+  // 4) mesma busca que a tela de pesquisa do app usa (servidor): acha versões que a API pública não lista
+  if (!alts.length && titulo && artista) {
+    try {
+      const s = await apiCall('/search', { type: 'track', query: `${artista} ${titulo}` });
+      const lista = (s.ok && Array.isArray(s.data) && s.data) || [];
+      lista
+        .filter((x) => x && String(x.id) !== fid && norm(x.title) === norm(titulo) && norm(x.artist) === norm(artista))
+        .slice(0, 3)
+        .forEach(add);
+    } catch (e) { dlg.warn(`${fid} busca do servidor falhou`, e); }
+  }
+  dlg.info(`${fid} alternativas p/ "${artista} - ${titulo}" (isrc ${isrc || '-'}): ${alts.length ? alts.join(', ') : 'nenhuma'}`);
   return alts;
 }
 
@@ -1253,16 +1428,30 @@ async function perfilFavDetalhes(ids) {
   return ids.map((id) => porId.get(id)).filter(Boolean);
 }
 
-ipcMain.handle('profile:favorites', async (event, { index = 0, limit = 20, forcar = false } = {}) => {
+ipcMain.handle('profile:favorites', async (event, { index = 0, limit = 20, forcar = false, ids = null } = {}) => {
   try {
     const f = await perfilFavIds(!!forcar);
     const i = Math.max(0, Number(index) || 0);
     const l = Math.min(100, Math.max(1, Number(limit) || 20));
-    const pagina = f.ids.slice(i, i + l);
+    const pagina = Array.isArray(ids) ? ids.map(String).slice(0, 100) : f.ids.slice(i, i + l);
     const tracks = pagina.length ? await perfilFavDetalhes(pagina) : [];
     const offSet = new Set(organizerRef ? organizerRef.idsOffline().map(String) : []);
     tracks.forEach((t) => { if (!t.idLocal && offSet.has(String(t.id))) t.idLocal = String(t.id); });
-    return { ok: true, data: { total: f.total, tracks, hasMore: i + l < f.ids.length } };
+    return { ok: true, data: { total: f.total, tracks, hasMore: Array.isArray(ids) ? false : i + l < f.ids.length } };
+  } catch (e) {
+    return perfilErro(e);
+  }
+});
+
+// Ids favoritos + mapa id favoritado -> id que já está no disco (inclui versão alternativa)
+ipcMain.handle('profile:favoritePendentes', async (event, { forcar = false } = {}) => {
+  try {
+    const f = await perfilFavIds(!!forcar);
+    const locais = await resolverLocais(f.ids);
+    const indisp = Object.keys(indispLer()).filter((id) => !locais[id]);
+    dlg.info(`favoritos: ${f.ids.length} ids · ${Object.keys(locais).length} resolvidos no disco · ${indisp.length} indisponíveis`);
+    datasSalvar(f.datas, locais);
+    return { ok: true, data: { ids: f.ids, total: f.total, locais, indisp, datas: f.datas || {} } };
   } catch (e) {
     return perfilErro(e);
   }
@@ -1357,11 +1546,28 @@ function createWindow() {
 
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 
+  // DEBUG (só fora do app empacotado): F12 ou Ctrl+Shift+I abre o DevTools
+  if (!app.isPackaged) {
+    win.webContents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown') return;
+      if (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')) {
+        win.webContents.toggleDevTools();
+        event.preventDefault();
+      }
+    });
+  }
+
   // rede de segurança: se o splash não fechar, mostra a principal
   win.once('ready-to-show', () => {
     if (!splashWin) win.show();
   });
 
+  const wl = LOG.child('janela');
+  ['show', 'hide', 'minimize', 'restore', 'maximize', 'unmaximize', 'closed', 'unresponsive', 'responsive'].forEach((ev) => {
+    win.on(ev, () => wl[ev === 'unresponsive' ? 'error' : 'info'](`${ev}${modoMini ? ' (modo mini)' : ''}`));
+  });
+  ['focus', 'blur'].forEach((ev) => win.on(ev, () => wl.debug(ev)));
+  win.webContents.on('render-process-gone', (e, d) => wl.error('render-process-gone', d));
   win.on('moved', () => {
     if (!modoMini) return;
     clearTimeout(miniSaveTimer);
@@ -1398,7 +1604,8 @@ app.whenReady().then(() => {
   const organizer = createOrganizer({
     apiCall,
     getBasePath,
-    restartServer: () => servidor.restart()
+    restartServer: () => servidor.restart(),
+    log: LOG.child('organizer')
   });
   organizerRef = organizer;
 
@@ -1423,8 +1630,16 @@ app.whenReady().then(() => {
       if (st === 'done') return { ok: true };
       if (st === 'err') return { ok: false, error: (t.exception || 'falha no download').replace(/^ERROR:\s*/, '') };
     }
+    dlg.error(`tarefa ${taskId}: tempo esgotado esperando o download`);
     return { ok: false, error: 'tempo esgotado esperando o download' };
   }
+
+  ipcMain.on('log:renderer', (event, nivel, msg, dado) => {
+    const l = LOG.child('renderer');
+    (l[nivel] || l.info)(String(msg), dado);
+  });
+  ipcMain.handle('favorites:datas', () => datasLer());
+  ipcMain.handle('log:abrir', () => shell.openPath(LOG.dir));
 
   ipcMain.handle('album:registrar', (event, album) => organizer.registrarAlbum(album || {}));
   ipcMain.handle('playlist:registrar', (event, pl) => organizer.registrarPlaylist(pl || {}));
@@ -1443,12 +1658,42 @@ app.whenReady().then(() => {
 
   async function ensureOffline(id) {
     const fid = String(id || '');
+    try {
+      const loc = (await resolverLocais([fid]))[fid];
+      if (loc) {
+        dlg.debug(`${fid} já está no disco${loc !== fid ? ' como ' + loc : ''}`);
+        return { ok: true, id: loc };
+      }
+    } catch (e) { dlg.warn(`${fid} resolverLocais falhou`, e); }
+
+    // Retirada do catálogo (STATUS 3, sem FALLBACK): nem tenta o ID original (evita o 404 na fila)
+    if (statusCache.get(fid) === 3 && !fallbackCache.get(fid)) {
+      dlg.info(`${fid} retirada do catálogo (STATUS 3, sem FALLBACK): pulando o ID original`);
+      const sess = await checarSessao();
+      if (sess === 'expired') return { ok: false, error: 'sessao-expirada' };
+      const alts0 = await idsAlternativos(fid);
+      for (const alt of alts0) {
+        const ra = await ensureOfflineId(alt);
+        if (ra.ok) { altSalvar(fid, alt); indispLimpar(fid); dlg.info(`${fid} OK via alternativa ${alt}`); return { ok: true, id: alt, substituida: true }; }
+        dlg.warn(`${fid} alternativa ${alt} falhou: ${ra.error}`);
+      }
+      indispMarcar(fid);
+      return { ok: false, error: 'faixa indisponível no Deezer (retirada ou bloqueada no seu país)', indisponivel: true };
+    }
+
     const r = await ensureOfflineId(fid);
+    if (r.ok) indispLimpar(fid);
     if (r.ok || r.error === 'sessao-expirada' || r.error === 'id inválido') return r;
+    dlg.warn(`${fid} falhou no ID original: ${r.error}`);
     const alts = await idsAlternativos(fid);
     for (const alt of alts) {
       const ra = await ensureOfflineId(alt);
-      if (ra.ok) return { ok: true, id: alt, substituida: true };
+      if (ra.ok) { altSalvar(fid, alt); indispLimpar(fid); dlg.info(`${fid} OK via alternativa ${alt}`); return { ok: true, id: alt, substituida: true }; }
+      dlg.warn(`${fid} alternativa ${alt} falhou: ${ra.error}`);
+    }
+    if (!alts.length && /404/.test(String(r.error))) {
+      indispMarcar(fid);
+      return { ok: false, error: 'faixa indisponível no Deezer (retirada ou bloqueada no seu país)', indisponivel: true };
     }
     return alts.length
       ? { ok: false, error: `${r.error} (versões alternativas tentadas: ${alts.join(', ')})` }
@@ -1470,18 +1715,23 @@ app.whenReady().then(() => {
       add_to_playlist: false,
       create_zip: false
     });
-    if (!r.ok) return { ok: false, error: r.error };
+    if (!r.ok) { dlg.error(`${fid} /download recusado: ${r.error}`); return { ok: false, error: r.error }; }
 
+    const meta = await registrarTaskMeta(r.data.task_id, fid);
+    const t0 = Date.now();
+    dlg.info(`${fid} download iniciado (tarefa ${r.data.task_id})${meta ? ` "${meta.artist} - ${meta.title}"` : ''}`);
     const done = await waitTaskDone(r.data.task_id);
-    if (!done.ok) return { ok: false, error: done.error };
+    if (!done.ok) { dlg.error(`${fid} tarefa ${r.data.task_id} falhou: ${done.error}`); return { ok: false, error: done.error }; }
 
     for (let i = 0; i < 30; i++) {
       if (organizer.idsOffline().includes(fid)) break;
       await new Promise((rr) => setTimeout(rr, 500));
     }
     if (!organizer.idsOffline().includes(fid)) {
+      dlg.error(`${fid} tarefa concluiu mas o organizer não moveu o arquivo para a biblioteca`);
       return { ok: false, error: 'download concluiu mas o organizer não moveu o arquivo' };
     }
+    dlg.info(`${fid} concluído em ${((Date.now() - t0) / 1000).toFixed(1)}s`);
 
     try {
       const info = await fetch(`https://api.deezer.com/track/${fid}`).then((r) => r.json());
@@ -1513,10 +1763,12 @@ app.whenReady().then(() => {
   ipcMain.handle('favorites:add', async (event, id) => {
     const fid = String(id || '');
     if (!/^\d+$/.test(fid)) return { ok: false, error: 'id inválido' };
+    dlg.info(`favoritos: adicionar ${fid}`);
     const eo = await ensureOffline(fid);
-    if (!eo.ok) return eo;
+    if (!eo.ok) { dlg.warn(`favoritos: ${fid} NÃO adicionada: ${eo.error}`); return eo; }
     const realId = eo.id || fid;
     const rf = await organizer.favsAdd(realId);
+    dlg.info(`favoritos: ${fid} -> ${realId} ${rf && rf.ok ? (rf.jaExistia ? '(já estava em Mais queridas)' : 'adicionada em Mais queridas') : 'FALHOU: ' + (rf && rf.error)}`);
     return { ...rf, id: realId };
   });
   ipcMain.handle('favorites:remove', (event, id) => {

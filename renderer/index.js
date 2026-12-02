@@ -37,6 +37,14 @@
 		queue: offline,
 	};
 
+	// Erros não tratados do renderer vão para o arquivo de log
+	window.addEventListener("error", (e) => {
+		try { backend.log && backend.log("error", `${e.message} @ ${(e.filename || "").split("/").pop()}:${e.lineno}`, e.error && e.error.stack); } catch (x) {}
+	});
+	window.addEventListener("unhandledrejection", (e) => {
+		try { backend.log && backend.log("error", "promessa rejeitada: " + ((e.reason && e.reason.message) || e.reason), e.reason && e.reason.stack); } catch (x) {}
+	});
+
 	/* ==========================================================================
 		02. HELPERS
 		========================================================================== */
@@ -87,6 +95,50 @@
 	const offFavs = new Set();
 
 	const FAVS_REL = "Playlists/mais-queridas.m3u8";
+	const PG = 50;
+	const fmtData = (ts) => (ts ? new Date(Number(ts) * 1000).toLocaleDateString("pt-BR") : "—");
+
+	// Paginação numerada: ‹ 1 2 3 4 5 … N ›
+	function pagerRender(el, page, total, onGo) {
+		if (!el) return;
+		const pages = Math.max(1, Math.ceil(total / PG));
+		if (pages <= 1) { el.innerHTML = ""; el.onclick = null; return; }
+		const set = new Set([1, pages]);
+		for (let p = page - 2; p <= page + 2; p++) if (p >= 1 && p <= pages) set.add(p);
+		let out = `<button type="button" class="pg-btn" data-p="${page - 1}" ${page <= 1 ? "disabled" : ""}>‹</button>`;
+		let prev = 0;
+		[...set].sort((a, b) => a - b).forEach((p) => {
+			if (p - prev > 1) out += '<span class="pg-gap">…</span>';
+			out += `<button type="button" class="pg-btn${p === page ? " on" : ""}" data-p="${p}">${p}</button>`;
+			prev = p;
+		});
+		out += `<button type="button" class="pg-btn" data-p="${page + 1}" ${page >= pages ? "disabled" : ""}>›</button>`;
+		el.innerHTML = out;
+		el.onclick = (e) => {
+			const b = e.target.closest(".pg-btn");
+			if (!b || b.disabled) return;
+			const p = Number(b.dataset.p);
+			if (p >= 1 && p <= pages && p !== page) onGo(p);
+		};
+	}
+
+	// Atualização leve: só ids baixados e favoritos (sem reler biblioteca e playlists)
+	async function atualizarOfflineLeve() {
+		try {
+			if (backend.libraryIds) {
+				const ids = await backend.libraryIds();
+				offIds.clear();
+				(ids || []).forEach((id) => offIds.add(String(id)));
+			}
+		} catch (e) { /* mantém */ }
+		try {
+			if (backend.favoritesList) {
+				const f = await backend.favoritesList();
+				offFavs.clear();
+				(f || []).forEach((id) => offFavs.add(String(id)));
+			}
+		} catch (e) { /* mantém */ }
+	}
 	const FAVS_TITLE = "Mais queridas";
 
 	async function atualizarOffline(lib) {
@@ -1569,6 +1621,7 @@ const seloOffline =
 
 	function sortTable(table, col, type, dir) {
 		const body = table.tBodies[0];
+		if (body.id === "t-favs") { favsOrdenar(col, dir); return; }
 		const k = dir === "asc" ? 1 : -1;
 		const rows = [...body.rows].filter((r) => r.cells.length > 1);
 		rows.sort((a, b) => {
@@ -1629,28 +1682,42 @@ const seloOffline =
 		const btnRefazer = podeRefazer
 			? `<button class="ibtn" data-tip="Tentar novamente" data-action="retry"><svg class="i sm"><use href="#i-repeat"/></svg></button>`
 			: "";
-		return `<div class="dl-item ${status}" data-id="${esc(id)}" data-meta-id="${esc(metaId)}" data-meta-type="${esc(metaType)}">
+		const btnCopiar = status === "err"
+			? `<button class="ibtn" data-tip="Copiar erro" data-action="copy"><svg class="i sm"><use href="#i-copy"/></svg></button>`
+			: "<span></span>";
+		return `<div class="dl-item ${status}" data-id="${esc(id)}" data-meta-id="${esc(metaId)}" data-meta-type="${esc(metaType)}" data-erro="${status === "err" ? esc(info) : ""}">
 			<div class="cv" style="background:${bg}"></div>
 			<div><b>${esc(title)}</b><small>${esc(sub)}</small></div>
 			<div class="dl-prog"><div class="bar"><i style="width:${pct}%"></i></div><small class="dl-info">${esc(info)}</small></div>
 			<span class="dl-pct">${pct}%</span>
+			${btnCopiar}
 			${btnRefazer || btnRemover}
 			${btnRefazer ? btnRemover : "<span></span>"}
 			</div>`;
 	}
 
+	let dlPage = 1;
 	function renderQueue(tasks) {
 		const list = document.getElementById("dl-list");
-		const items = tasks.filter((t) => !dlHidden.has(String(t.id))).reverse();
-		if (!items.length) {
+		const todos = tasks.filter((t) => !dlHidden.has(String(t.id))).reverse();
+		const pager = document.getElementById("dl-pager");
+		if (!todos.length) {
 			list.innerHTML = '<p style="color:var(--mut)">Nenhum download.</p>';
+			pagerRender(pager, 1, 0, () => {});
 			return;
 		}
+		const pages = Math.max(1, Math.ceil(todos.length / PG));
+		if (dlPage > pages) dlPage = pages;
+		const items = todos.slice((dlPage - 1) * PG, dlPage * PG);
+		pagerRender(pager, dlPage, todos.length, (p) => {
+			dlPage = p;
+			renderQueue(lastTasks);
+		});
 
 		list.innerHTML = items
 			.map((t, i) => {
 				const status = stateMap(t.state);
-				const meta = dlMeta[String(t.id)];
+				const meta = dlMeta[String(t.id)] || t.meta;
 				const [cur, max] = t.progress || [0, 0];
 				const pct = status === "done" ? 100 : max > 0 ? Math.min(100, Math.round((cur / max) * 100)) : 0;
 				const files = (dec(t.result).match(/'([^']+)'/g) || []).map((x) =>
@@ -1746,6 +1813,24 @@ const seloOffline =
 
 		const action = btn.dataset.action;
 
+		if (action === "copy") {
+			const titulo = item.querySelector("b")?.textContent || "";
+			const artista = item.querySelector("small")?.textContent || "";
+			const texto = [
+				`Faixa: ${titulo}${artista ? " - " + artista : ""}`,
+				item.dataset.metaId ? `ID: ${item.dataset.metaId}` : "",
+				`Tarefa: ${item.dataset.id}`,
+				`Erro: ${item.dataset.erro || ""}`,
+			].filter(Boolean).join("\n");
+			try {
+				await navigator.clipboard.writeText(texto);
+				mostrarToast("Erro copiado");
+			} catch (err) {
+				mostrarErro("Não foi possível copiar: " + (err.message || err));
+			}
+			return;
+		}
+
 		if (action === "retry") {
 			const metaId = item.dataset.metaId;
 			const metaType = item.dataset.metaType || "track";
@@ -1808,6 +1893,7 @@ const seloOffline =
 		run: '<span class="tag s-run">Baixando...</span>',
 		done: '<span class="tag s-ok">Completo</span>',
 		err: '<span class="tag s-err">Erro</span>',
+		indisp: '<span class="tag s-err" title="Retirada ou bloqueada no seu país">Indisponível</span>',
 	};
 
 		function renderAlbumTracks() {
@@ -2984,7 +3070,9 @@ const seloOffline =
 		========================================================================== */
 	let favsBusy = false;
 
-	async function renderFavs() {
+	const favsState = { sig: "", faixas: [], orig: [], page: 1, datas: {} };
+
+	async function renderFavs(forcar = false) {
 		const tbl = document.getElementById("t-favs");
 		if (!tbl) return;
 
@@ -2999,10 +3087,25 @@ const seloOffline =
 		try { atualizarAbas(); } catch (e) {}
 
 		if (!ids.length) {
+			favsState.sig = "";
+			favsState.faixas = [];
+			favsState.orig = [];
 			tbl.innerHTML = linhaVazia(
 				"Nenhuma faixa favorita ainda. Clique no ♥ em qualquer tabela para adicionar.",
-				7
+				8
 			);
+			pagerRender(document.getElementById("fv-pager"), 1, 0, () => {});
+			marcarTocando();
+			return;
+		}
+
+		let datas = {};
+		try { datas = (backend.favoritesDatas ? await backend.favoritesDatas() : {}) || {}; } catch (e) { datas = {}; }
+		favsState.datas = datas;
+
+		// Mesma lista de antes: não refaz o DOM
+		const sig = ids.join(",") + "|" + Object.keys(datas).length;
+		if (!forcar && sig === favsState.sig && tbl.children.length) {
 			marcarTocando();
 			return;
 		}
@@ -3015,13 +3118,29 @@ const seloOffline =
 		}
 
 		if (!faixas.length) {
-			tbl.innerHTML = linhaVazia("Não foi possível ler o arquivo de favoritos.", 7);
+			tbl.innerHTML = linhaVazia("Não foi possível ler o arquivo de favoritos.", 8);
+			pagerRender(document.getElementById("fv-pager"), 1, 0, () => {});
 			marcarTocando();
 			return;
 		}
 
-		tbl.innerHTML = faixas
-			.map((f, i) => {
+		favsState.sig = sig;
+		favsState.faixas = faixas;
+		favsState.orig = faixas.slice();
+		favsRenderPagina();
+	}
+
+	function favsRenderPagina() {
+		const tbl = document.getElementById("t-favs");
+		const lista = favsState.faixas;
+		const pages = Math.max(1, Math.ceil(lista.length / PG));
+		if (favsState.page > pages) favsState.page = pages;
+		const ini = (favsState.page - 1) * PG;
+
+		tbl.innerHTML = lista
+			.slice(ini, ini + PG)
+			.map((f, k) => {
+				const i = ini + k;
 				const sep = f.nome.indexOf(" - ");
 				const artista = sep > 0 ? f.nome.slice(0, sep) : "";
 				const titulo = sep > 0 ? f.nome.slice(sep + 3) : f.nome;
@@ -3038,6 +3157,7 @@ const seloOffline =
 					<td><div class="t-cv"><div class="cv" style="background:${grad(i + 1)}"${cAttrs}></div><div><b>${esc(titulo)}</b><small>${who}</small></div></div></td>
 					<td>${esc(f.albumTitle || "")}</td>
 					<td><span class="tag d">Deezer</span></td>
+					<td>${fmtData(favsState.datas[String(f.id)])}</td>
 					<td>${f.dur > 0 ? fmtT(f.dur) : "--:--"}</td>
 					<td><div class="acts">${addPl}<button class="ibtn" data-tip="Tocar"><svg class="i f"><use href="#i-play"/></svg></button></div></td>
 					</tr>`;
@@ -3046,6 +3166,27 @@ const seloOffline =
 
 		[...tbl.querySelectorAll(".t-cv .cv[data-cover-tipo]")].forEach((el) => aplicarCapa(el));
 		marcarTocando();
+		pagerRender(document.getElementById("fv-pager"), favsState.page, lista.length, (p) => {
+			favsState.page = p;
+			favsRenderPagina();
+		});
+	}
+
+	function favsOrdenar(col, dir) {
+		const k = dir === "asc" ? 1 : -1;
+		const tit = (f) => { const s = f.nome.indexOf(" - "); return s > 0 ? f.nome.slice(s + 3) : f.nome; };
+		const keys = { 2: tit, 3: (f) => f.albumTitle || "", 4: () => "Deezer", 5: (f) => favsState.datas[String(f.id)] || 0, 6: (f) => f.dur || 0 };
+		const key = keys[col];
+		const base = favsState.orig.slice();
+		if (key) {
+			base.sort((a, b) => {
+				const x = key(a), y = key(b);
+				return (typeof x === "number" ? x - y : String(x).localeCompare(String(y), "pt-BR", { numeric: true })) * k;
+			});
+		} else if (k < 0) base.reverse();
+		favsState.faixas = base;
+		favsState.page = 1;
+		favsRenderPagina();
 	}
 
 	async function toggleFav(id, btnEl) {
@@ -3068,7 +3209,7 @@ const seloOffline =
 				const r = await backend.favoritesAdd(fid);
 				if (!r || !r.ok) throw new Error((r && r.error) || "falha ao adicionar");
 				offFavs.add(fid);
-				await atualizarOffline();
+				await atualizarOfflineLeve();
 			}
 
 			document.querySelectorAll(`.fav-btn[data-fav-id="${fid}"]`).forEach((b) => {
@@ -3248,6 +3389,7 @@ document.addEventListener("click", (e) => {
 	// Toast de erro: fica na tela até fechar, com botão para copiar a mensagem completa
 	const mostrarErro = (msg) => {
 		const el = document.getElementById("toast");
+		try { backend.log && backend.log("error", String(msg || "erro desconhecido").slice(0, 2000)); } catch (e) {}
 		if (!el) return;
 		const texto = String(msg || "erro desconhecido");
 		el.classList.add("erro");
@@ -3850,7 +3992,7 @@ document.addEventListener("click", (e) => {
 		========================================================================== */
 	const ON_PAGE = 30;
 	const onPl = { index: 0, filtro: "todas", carregando: false, baixando: false, total: null };
-	const onFav = { index: 0, carregando: false, rodando: false, parar: false, total: null };
+	const onFav = { index: 0, carregando: false, rodando: false, parar: false, total: null, filtro: false, pend: [], locais: {}, indisp: new Set(), ids: [], lista: [], det: new Map(), page: 1, tok: 0, datas: {}, ordem: "desc" };
 	const abas = { fv: "local", pl: "local", al: "local" };
 	const onAl = { index: 0, carregando: false, total: null };
 	const onEl = (id) => document.getElementById(id);
@@ -4056,9 +4198,9 @@ document.addEventListener("click", (e) => {
 	/* ---------- Online: favoritas ---------- */
 	function onFavAcaoHTML(id, idLocal) {
 		const lid = String(idLocal || id);
-		return offFavs.has(String(id)) || offIds.has(String(id)) || offFavs.has(lid) || offIds.has(lid)
-			? STATUS_TAG.done
-			: '<button class="dl"><svg class="i sm"><use href="#i-download"/></svg>Baixar</button>';
+		if (offFavs.has(String(id)) || offFavs.has(lid)) return STATUS_TAG.done;
+		if (onFav.indisp.has(String(id))) return STATUS_TAG.indisp;
+		return '<button class="dl"><svg class="i sm"><use href="#i-download"/></svg>Baixar</button>';
 	}
 
 	// Faixa baixada: usa o arquivo local (música inteira) no lugar da DEMO
@@ -4087,12 +4229,14 @@ document.addEventListener("click", (e) => {
 
 	function onFavRowHTML(t, n) {
 		const bg = t.cover ? `url('${esc(t.cover)}') center/cover` : grad(n);
-		const lid = String(t.idLocal || t.id);
-		const off = offFavs.has(String(t.id)) || offIds.has(String(t.id)) || offFavs.has(lid) || offIds.has(lid);
+		const lid = String(t.idLocal || onFav.locais[String(t.id)] || t.id);
+		const off = offFavs.has(String(t.id)) || offFavs.has(lid);
+		const dataFav = fmtData(onFav.datas[String(t.id)]);
 		return `<tr class="row" data-id="${esc(t.id)}" data-local-id="${esc(lid)}" data-is-off="${off ? "1" : "0"}" data-preview="${esc(t.preview || "")}">
 			<td>${n}</td>
 			<td><div class="t-cv"><div class="cv" style="background:${bg}"></div><div><b>${checkOff(off)}${esc(t.title)}</b><small>${esc(t.artist)}</small></div></div></td>
 			<td>${esc(t.album)}</td>
+			<td>${dataFav}</td>
 			<td>${t.duration > 0 ? fmtT(t.duration) : "--:--"}</td>
 			<td><div class="acts">${onFavAcaoHTML(t.id, lid)}</div></td>
 			</tr>`;
@@ -4102,41 +4246,80 @@ document.addEventListener("click", (e) => {
 		if (onFav.carregando) return;
 		onFav.carregando = true;
 		const body = onEl("t-online-fav");
-		const mais = onEl("on-fav-mais");
 		try {
 			if (reset) {
-				onFav.index = 0;
-				body.innerHTML = linhaVazia("Carregando…", 5);
-				mais.style.display = "none";
-				try {
-					const l = (backend.favoritesList ? await backend.favoritesList() : []) || [];
-					offFavs.clear();
-					l.forEach((id) => offFavs.add(String(id)));
-				} catch (e) {}
+				body.innerHTML = linhaVazia("Carregando…", 6);
+				onEl("on-fav-pager").innerHTML = "";
+				const ri = await backend.profileFavoritePendentes({ forcar });
+				if (!ri || !ri.ok) {
+					body.innerHTML = linhaVazia(onErroMsg(ri), 6);
+					if (ri && ri.error === "sessao-expirada") abrirModalLogin();
+					return;
+				}
+				await atualizarOfflineLeve();
+				onFav.ids = ri.data.ids.map(String);
+				onFav.total = ri.data.total;
+				onFav.locais = ri.data.locais || {};
+				onFav.indisp = new Set((ri.data.indisp || []).map(String));
+				onFav.datas = ri.data.datas || {};
+				if (forcar) onFav.det.clear();
+				onFav.page = 1;
+				atualizarAbas();
 			}
-			const r = await backend.profileFavorites({ index: onFav.index, limit: ON_PAGE, forcar });
-			if (!r || !r.ok) {
-				body.innerHTML = linhaVazia(onErroMsg(r), 5);
-				if (r && r.error === "sessao-expirada") abrirModalLogin();
-				return;
-			}
-			const d = r.data;
-			onFav.total = d.total;
-			atualizarAbas();
-			if (reset) body.innerHTML = "";
-			if (reset && !d.tracks.length) body.innerHTML = linhaVazia("Nenhuma música favoritada.", 5);
-			body.insertAdjacentHTML("beforeend", d.tracks.map((t, i) => onFavRowHTML(t, onFav.index + i + 1)).join(""));
-			body.querySelectorAll('tr.row[data-is-off="1"]').forEach((r) => resolverFavLocal(r));
-			onFav.index += ON_PAGE;
-			mais.style.display = d.hasMore ? "" : "none";
-			onEl("on-fav-contagem").textContent = `${d.total} no total`;
+			onFavMontarLista();
+			await onFavRenderPagina();
 		} catch (e) {
-			body.innerHTML = linhaVazia("Erro: " + (e.message || e), 5);
+			body.innerHTML = linhaVazia("Erro: " + (e.message || e), 6);
 		} finally {
 			onFav.carregando = false;
 		}
 	}
 
+	function onFavMontarLista() {
+		onFav.pend = onFav.ids.filter((id) => !offFavs.has(id) && !offFavs.has(String(onFav.locais[id] || "")));
+		const base = onFav.filtro ? onFav.pend : onFav.ids;
+		onFav.lista = onFav.ordem === "asc" ? base.slice().reverse() : base;
+		onEl("on-fav-contagem").textContent = onFav.filtro
+			? `${onFav.pend.length} fora do Local de ${onFav.ids.length}` + (onFav.indisp.size ? ` · ${onFav.indisp.size} indisponíveis` : "")
+			: `${onFav.ids.length} no total`;
+	}
+
+	async function onFavRenderPagina() {
+		const body = onEl("t-online-fav");
+		const pager = onEl("on-fav-pager");
+		const tok = ++onFav.tok;
+		const lista = onFav.lista;
+		const pages = Math.max(1, Math.ceil(lista.length / PG));
+		if (onFav.page > pages) onFav.page = pages;
+		const ini = (onFav.page - 1) * PG;
+		const ids = lista.slice(ini, ini + PG);
+
+		if (!ids.length) {
+			body.innerHTML = linhaVazia(onFav.filtro ? "Todas as favoritas já foram baixadas." : "Nenhuma música favoritada.", 6);
+			pagerRender(pager, 1, 0, () => {});
+			return;
+		}
+
+		const faltam = ids.filter((id) => !onFav.det.has(id));
+		if (faltam.length) {
+			body.innerHTML = linhaVazia("Carregando…", 6);
+			const r = await backend.profileFavorites({ ids: faltam });
+			if (tok !== onFav.tok) return;
+			if (!r || !r.ok) {
+				body.innerHTML = linhaVazia(onErroMsg(r), 6);
+				if (r && r.error === "sessao-expirada") abrirModalLogin();
+				return;
+			}
+			r.data.tracks.forEach((t) => onFav.det.set(String(t.id), t));
+		}
+
+		body.innerHTML = ids.map((id, i) => (onFav.det.has(id) ? onFavRowHTML(onFav.det.get(id), ini + i + 1) : "")).join("");
+		body.querySelectorAll('tr.row[data-is-off="1"]').forEach((r) => resolverFavLocal(r));
+		pagerRender(pager, onFav.page, lista.length, (p) => {
+			onFav.page = p;
+			onFavRenderPagina();
+		});
+	}
 	// Baixar uma favorita online -> entra em "Mais queridas" e pula para a aba Local
 	async function onFavBaixarUma(btn) {
 		const row = btn.closest("tr.row");
@@ -4151,10 +4334,17 @@ document.addEventListener("click", (e) => {
 			const r = await backend.favoritesAdd(id);
 			if (r && r.ok) {
 				offFavs.add(String(id));
-				await atualizarOffline();
+				if (r.id) offIds.add(String(r.id));
 				mostrarToast("Adicionada às Mais queridas");
 				atualizarAbas();
 				marcarFavOffline(row, r.id);
+				return;
+			}
+			if (r && r.indisponivel) {
+				onFav.indisp.add(String(id));
+				const acts = row.querySelector(".acts");
+				if (acts) acts.innerHTML = STATUS_TAG.indisp;
+				mostrarToast("Faixa indisponível no Deezer");
 				return;
 			}
 			if (r && r.error === "sessao-expirada") abrirModalLogin();
@@ -4170,8 +4360,10 @@ document.addEventListener("click", (e) => {
 		if (onFav.rodando) return;
 		if (!(await garantirSessao())) return;
 
-		const ri = await backend.profileFavoriteIds({ forcar: true });
+		const ri = await backend.profileFavoritePendentes({ forcar: true });
 		if (!ri || !ri.ok) { mostrarErro(onErroMsg(ri)); return; }
+		const locais = ri.data.locais || {};
+		onFav.indisp = new Set((ri.data.indisp || []).map(String));
 
 		try {
 			const l = (backend.favoritesList ? await backend.favoritesList() : []) || [];
@@ -4179,7 +4371,7 @@ document.addEventListener("click", (e) => {
 			l.forEach((id) => offFavs.add(String(id)));
 		} catch (e) {}
 
-		const ids = ri.data.ids.filter((id) => !offFavs.has(String(id)));
+		const ids = ri.data.ids.filter((id) => !offFavs.has(String(id)) && !offFavs.has(String(locais[String(id)] || "")) && !onFav.indisp.has(String(id)));
 		if (!ids.length) { mostrarToast("Todas as favoritas já estão em Mais queridas"); return; }
 
 		const ok = await pedirConfirmacao({
@@ -4197,7 +4389,7 @@ document.addEventListener("click", (e) => {
 		btn.disabled = true;
 		parar.style.display = "";
 
-		let feitas = 0, erros = 0, expirou = false;
+		let feitas = 0, erros = 0, indisp = 0, expirou = false;
 		const errosMsgs = [];
 		try {
 			for (let i = 0; i < ids.length; i++) {
@@ -4209,6 +4401,12 @@ document.addEventListener("click", (e) => {
 					offFavs.add(String(ids[i]));
 					marcarFavOffline(document.querySelector(`#t-online-fav tr.row[data-id="${ids[i]}"]`), r.id);
 				}
+				else if (r && r.indisponivel) {
+					indisp++;
+					onFav.indisp.add(String(ids[i]));
+					const acts = document.querySelector(`#t-online-fav tr.row[data-id="${ids[i]}"] .acts`);
+					if (acts) acts.innerHTML = STATUS_TAG.indisp;
+				}
 				else if (r && r.error === "sessao-expirada") { expirou = true; abrirModalLogin(); break; }
 				else { erros++; errosMsgs.push(`${ids[i]}: ${(r && r.error) || "erro"}`); }
 			}
@@ -4216,11 +4414,12 @@ document.addEventListener("click", (e) => {
 			onFav.rodando = false;
 			btn.disabled = false;
 			parar.style.display = "none";
-			try { await atualizarOffline(); } catch (e) {}
+			await atualizarOfflineLeve();
 		}
-		prog.textContent = `${feitas} baixada(s)` + (erros ? ` · ${erros} erro(s)` : "") + (onFav.parar ? " · interrompido" : "") + (expirou ? " · sessão expirada" : "");
+		onFavMontarLista();
+		prog.textContent = `${feitas} baixada(s)` + (indisp ? ` · ${indisp} indisponível(is)` : "") + (erros ? ` · ${erros} erro(s)` : "") + (onFav.parar ? " · interrompido" : "") + (expirou ? " · sessão expirada" : "");
 		if (errosMsgs.length) mostrarErro(`${feitas} baixada(s), ${errosMsgs.length} erro(s):\n` + errosMsgs.join("\n"));
-		else mostrarToast(`${feitas} música(s) em Mais queridas`);
+		else mostrarToast(`${feitas} música(s) em Mais queridas` + (indisp ? ` · ${indisp} indisponível(is)` : ""));
 		atualizarAbas();
 	}
 
@@ -4331,7 +4530,7 @@ document.addEventListener("click", (e) => {
 	onEl("fv-refresh")?.addEventListener("click", () => {
 		onContagens(true);
 		if (abas.fv === "online") onFavoritasCarregar(true, true);
-		else renderFavs();
+		else renderFavs(true);
 	});
 	document.querySelector('#v-playlists [data-refresh="playlists"]')?.addEventListener("click", () => {
 		onContagens(true);
@@ -4342,7 +4541,22 @@ document.addEventListener("click", (e) => {
 		onPlaylistsCarregar(true);
 	});
 	onEl("on-pl-mais")?.addEventListener("click", () => onPlaylistsCarregar(false));
-	onEl("on-fav-mais")?.addEventListener("click", () => onFavoritasCarregar(false));
+	onEl("on-fav-th-data")?.addEventListener("click", () => {
+		onFav.ordem = onFav.ordem === "desc" ? "asc" : "desc";
+		onEl("on-fav-th-data").textContent = "Adicionado em " + (onFav.ordem === "desc" ? "▾" : "▴");
+		if (!onFav.ids.length) return;
+		onFav.page = 1;
+		onFavMontarLista();
+		onFavRenderPagina();
+	});
+	onEl("on-fav-pendentes")?.addEventListener("change", (e) => {
+		onFav.filtro = e.target.checked;
+		onEl("t-online-fav").classList.toggle("so-pendentes", e.target.checked);
+		if (!onFav.ids.length) { onFavoritasCarregar(true); return; }
+		onFav.page = 1;
+		onFavMontarLista();
+		onFavRenderPagina();
+	});
 	onEl("on-pl-tudo")?.addEventListener("click", onPlBaixarTudo);
 	onEl("on-fav-tudo")?.addEventListener("click", onFavBaixarTudo);
 	onEl("on-fav-parar")?.addEventListener("click", () => { onFav.parar = true; });

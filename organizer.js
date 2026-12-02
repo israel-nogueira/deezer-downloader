@@ -1261,9 +1261,9 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
     recuperando = true;
 
     try {
-      log.log('organizer: pedindo a fila...');
+      (log.debug || log.log).call(log, 'organizer: pedindo a fila...');
       const queue = await apiCall('/queue');
-      log.log('organizer: fila respondeu ok=' + queue.ok);
+      (log.debug || log.log).call(log, 'organizer: fila respondeu ok=' + queue.ok);
 
       if (!queue.ok) return parar('fila indisponível: ' + queue.error);
       const tarefas = queue.data || [];
@@ -1433,6 +1433,43 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
   };
 
   const acharFaixaCache = new Map();
+  let acharFaixaVarridoEm = 0;
+  let acharFaixaVarrendo = false;
+
+  // Varredura única e assíncrona: monta o mapa id -> caminho de todas as faixas
+  const varrerFaixas = async () => {
+    if (acharFaixaVarrendo) return;
+    acharFaixaVarrendo = true;
+    try {
+      const base = getBasePath();
+      if (!base) return;
+      const novo = new Map();
+      const walk = async (dir) => {
+        let itens;
+        try {
+          itens = await fs.promises.readdir(dir, { withFileTypes: true });
+        } catch (e) {
+          return;
+        }
+        for (const it of itens) {
+          const full = path.join(dir, it.name);
+          if (it.isDirectory()) {
+            await walk(full);
+            continue;
+          }
+          if (!AUDIO.test(it.name)) continue;
+          const m = /__(\d+)\.[^.]+$/.exec(it.name);
+          if (m) novo.set(m[1], path.relative(base, full));
+        }
+      };
+      await walk(path.join(base, 'Artistas'));
+      acharFaixaCache.clear();
+      novo.forEach((v, k) => acharFaixaCache.set(k, v));
+    } finally {
+      acharFaixaVarridoEm = Date.now();
+      acharFaixaVarrendo = false;
+    }
+  };
 
   const acharFaixa = (id, idx) => {
     const key = String(id);
@@ -1442,41 +1479,12 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
     const base = getBasePath();
     if (!base) return null;
 
-    if (acharFaixaCache.has(key)) {
-      const cached = acharFaixaCache.get(key);
-      if (cached && fs.existsSync(path.join(base, cached))) return cached;
-      acharFaixaCache.delete(key);
+    if (!acharFaixaVarrendo && (acharFaixaCache.size === 0 || Date.now() - acharFaixaVarridoEm > 60000)) {
+      varrerFaixas().catch(() => {});
     }
 
-    const artistsDir = path.join(base, 'Artistas');
-    if (!fs.existsSync(artistsDir)) return null;
-
-    let achado = null;
-    const walk = (dir) => {
-      if (achado) return;
-      let itens = [];
-      try {
-        itens = fs.readdirSync(dir, { withFileTypes: true });
-      } catch (e) {
-        return;
-      }
-      for (const it of itens) {
-        if (achado) return;
-        const full = path.join(dir, it.name);
-        if (it.isDirectory()) {
-          walk(full);
-          continue;
-        }
-        if (!AUDIO.test(it.name)) continue;
-        const m = /__(\d+)\.[^.]+$/.exec(it.name);
-        if (!m) continue;
-        const relFull = path.relative(base, full);
-        acharFaixaCache.set(m[1], relFull);
-        if (m[1] === key) achado = relFull;
-      }
-    };
-    walk(artistsDir);
-    return achado;
+    const cached = acharFaixaCache.get(key);
+    return cached && fs.existsSync(path.join(base, cached)) ? cached : null;
   };
 
   const m3u8DoAlbum = (a) => {

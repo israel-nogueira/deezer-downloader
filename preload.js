@@ -6,6 +6,11 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
+  // ===== Log =====
+  log: (nivel, msg, dado) => ipcRenderer.send('log:renderer', nivel, msg, dado),
+  logAbrir: () => ipcRenderer.invoke('log:abrir'),
+  favoritesDatas: () => ipcRenderer.invoke('favorites:datas'),
+
   // ===== Janela (titlebar customizada) =====
   win: (action) => ipcRenderer.send('win:control', action),
 
@@ -15,6 +20,7 @@ contextBridge.exposeInMainWorld('api', {
   profilePlaylists: (opts) => ipcRenderer.invoke('profile:playlists', opts),
   profileFavorites: (opts) => ipcRenderer.invoke('profile:favorites', opts),
   profileFavoriteIds: (opts) => ipcRenderer.invoke('profile:favoriteIds', opts),
+  profileFavoritePendentes: (opts) => ipcRenderer.invoke('profile:favoritePendentes', opts),
   profileAlbums: (opts) => ipcRenderer.invoke('profile:albums', opts),
 	// ===== Explorar =====
 	exploreChart: () => ipcRenderer.invoke('explore:chart'),
