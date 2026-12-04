@@ -1286,6 +1286,10 @@
 			white-space: nowrap;
 		}
 
+		.filtrado-fora {
+			display: none !important;
+		}
+
 		.paginacao {
 			display: flex;
 			gap: 8px;
@@ -1823,10 +1827,6 @@
 			height: 16px;
 		}
 
-		.mini-player .mp-fechar:hover {
-			background: #e81123;
-			color: #fff;
-		}
 
 		/* Volume do mini: 18px (bem compacto). */
 		.mini-player input[type="range"]#mp-vol {
@@ -1840,6 +1840,94 @@
 			width: 6px;
 			height: 6px;
 			opacity: 1;
+		}
+
+		/* Lista de próximas (mini) */
+		.mini-lista {
+			grid-area: body;
+			display: none;
+			overflow-y: auto;
+			padding: 4px;
+			background: var(--panel);
+			-webkit-app-region: no-drag;
+			user-select: none;
+		}
+
+		body.modo-mini.mini-lista-on {
+			grid-template-rows: 0 0 minmax(0, 1fr) 48px;
+		}
+
+		body.modo-mini.mini-lista-on .mini-lista {
+			display: block;
+		}
+
+		.mini-lista .ml-item {
+			display: flex;
+			align-items: center;
+			gap: 8px;
+			padding: 4px 8px;
+			border-radius: 6px;
+			cursor: pointer;
+		}
+
+		.mini-lista .ml-item:hover {
+			background: var(--panel2);
+		}
+
+		.mini-lista .ml-item.on {
+			background: var(--panel2);
+		}
+
+		.mini-lista .ml-item.on .ml-meta b,
+		.mini-lista .ml-item.on .ml-n {
+			color: var(--acc);
+		}
+
+		.mini-lista .ml-n {
+			width: 18px;
+			flex: none;
+			text-align: right;
+			font-size: 10px;
+			color: var(--mut);
+			font-variant-numeric: tabular-nums;
+		}
+
+		.mini-lista .ml-cv {
+			width: 26px;
+			height: 26px;
+			border-radius: 4px;
+			flex: none;
+			background: var(--panel2) center/cover;
+		}
+
+		.mini-lista .ml-meta {
+			min-width: 0;
+			flex: 1;
+		}
+
+		.mini-lista .ml-meta b,
+		.mini-lista .ml-meta small {
+			display: block;
+			white-space: nowrap;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			line-height: 1.2;
+		}
+
+		.mini-lista .ml-meta b {
+			font-size: 12px;
+		}
+
+		.mini-lista .ml-meta small {
+			font-size: 10px;
+			color: var(--mut);
+		}
+
+		.mini-lista .ml-vazio {
+			padding: 16px;
+			text-align: center;
+			font-size: 12px;
+			color: var(--mut);
 		}
 
 		/* Pager por seção (Explorar) */
@@ -1938,6 +2026,14 @@
 			<polyline points="21 16 21 21 16 21" />
 			<line x1="15" y1="15" x2="21" y2="21" />
 			<line x1="4" y1="4" x2="9" y2="9" />
+		</symbol>
+		<symbol id="i-list" viewBox="0 0 24 24">
+			<line x1="8" y1="6" x2="21" y2="6" />
+			<line x1="8" y1="12" x2="21" y2="12" />
+			<line x1="8" y1="18" x2="21" y2="18" />
+			<line x1="3" y1="6" x2="3.01" y2="6" />
+			<line x1="3" y1="12" x2="3.01" y2="12" />
+			<line x1="3" y1="18" x2="3.01" y2="18" />
 		</symbol>
 		<symbol id="i-prev" viewBox="0 0 24 24">
 			<polygon points="19 20 9 12 19 4 19 20" />
@@ -2161,6 +2257,13 @@
 						</svg>Baixar todas
 					</button>
 				</div>
+				<div class="filtro-linha">
+					<div class="search">
+						<svg class="i sm"><use href="#i-search" /></svg>
+						<input id="a-filtro" type="search" placeholder="Filtrar por título ou artista..." autocomplete="off" />
+					</div>
+					<span class="contagem" id="a-contagem"></span>
+				</div>
 				<table class="tracks">
 					<thead>
 						<tr>
@@ -2227,7 +2330,7 @@
 								<th style="width: 36px" data-sort="idx">#</th>
 								<th data-sort="text">Título</th>
 								<th style="width: 70px" data-sort="dur">Dur.</th>
-								<th style="width: 70px"></th>
+								<th style="width: 120px"></th>
 							</tr>
 						</thead>
 						<tbody id="t-artist-top"></tbody>
@@ -2241,6 +2344,13 @@
 
 				<!-- Painel Álbuns -->
 				<div class="tab-panel" id="ar-panel-albuns">
+					<div class="filtro-linha">
+						<div class="search">
+							<svg class="i sm"><use href="#i-search" /></svg>
+							<input id="ar-al-filtro" type="search" placeholder="Filtrar álbuns..." autocomplete="off" />
+						</div>
+						<span class="contagem" id="ar-al-contagem"></span>
+					</div>
 					<div class="grid" id="ar-albums"></div>
 					<div class="paginacao" id="ar-pag-albuns">
 						<button type="button" id="ar-pag-albuns-prev">← Anterior</button>
@@ -2251,7 +2361,14 @@
 
 				<!-- Painel Playlists -->
 				<div class="tab-panel" id="ar-panel-playlists">
-					<p style="color: var(--mut)">Em breve.</p>
+					<div class="filtro-linha">
+						<div class="search">
+							<svg class="i sm"><use href="#i-search" /></svg>
+							<input id="ar-pl-filtro" type="search" placeholder="Filtrar playlists..." autocomplete="off" />
+						</div>
+						<span class="contagem" id="ar-pl-contagem"></span>
+					</div>
+					<div id="ar-pl-conteudo"></div>
 				</div>
 			</section>
 
@@ -2268,6 +2385,13 @@
 				</div>
 
 				<div class="tab-panel on" id="fv-panel-local">
+					<div class="filtro-linha">
+						<div class="search">
+							<svg class="i sm"><use href="#i-search" /></svg>
+							<input id="fv-filtro" type="search" placeholder="Filtrar por título, artista ou álbum..." autocomplete="off" />
+						</div>
+						<span class="contagem" id="fv-contagem"></span>
+					</div>
 					<table class="tracks">
 					<thead>
 						<tr>
@@ -2287,6 +2411,13 @@
 				</div>
 
 				<div class="tab-panel" id="fv-panel-online">
+					<div class="filtro-linha">
+						<div class="search">
+							<svg class="i sm"><use href="#i-search" /></svg>
+							<input id="on-fav-busca" type="search" placeholder="Filtrar por título, artista ou álbum..." autocomplete="off" />
+						</div>
+						<span class="contagem" id="on-fav-busca-ct"></span>
+					</div>
 					<div class="sec-h">
 						<span id="on-fav-contagem" style="color: var(--mut); font-size: 12px"></span>
 						<span id="on-fav-prog" style="color: var(--mut); font-size: 12px"></span>
@@ -2349,6 +2480,13 @@
 				</div>
 
 				<div class="tab-panel" id="pl-panel-online">
+					<div class="filtro-linha">
+						<div class="search">
+							<svg class="i sm"><use href="#i-search" /></svg>
+							<input id="on-pl-busca" type="search" placeholder="Filtrar playlists..." autocomplete="off" />
+						</div>
+						<span class="contagem" id="on-pl-busca-ct"></span>
+					</div>
 					<div class="sec-h">
 						<span id="on-pl-contagem" style="color: var(--mut); font-size: 12px"></span>
 						<select id="on-pl-filtro" class="on-select">
@@ -2387,10 +2525,24 @@
 				</div>
 
 				<div class="tab-panel on" id="al-panel-local">
+					<div class="filtro-linha">
+						<div class="search">
+							<svg class="i sm"><use href="#i-search" /></svg>
+							<input id="al-filtro" type="search" placeholder="Filtrar álbuns..." autocomplete="off" />
+						</div>
+						<span class="contagem" id="al-contagem"></span>
+					</div>
 					<div class="grid" id="g-lib-albums"></div>
 				</div>
 
 				<div class="tab-panel" id="al-panel-online">
+					<div class="filtro-linha">
+						<div class="search">
+							<svg class="i sm"><use href="#i-search" /></svg>
+							<input id="on-al-busca" type="search" placeholder="Filtrar álbuns..." autocomplete="off" />
+						</div>
+						<span class="contagem" id="on-al-busca-ct"></span>
+					</div>
 					<div class="sec-h">
 						<span id="on-al-contagem" style="color: var(--mut); font-size: 12px"></span>
 					</div>
@@ -2406,6 +2558,13 @@
 				<div class="sec-h">
 					<h2>Artistas</h2>
 					<button type="button" class="btn-ghost" data-refresh="artists">↻ Atualizar</button>
+				</div>
+				<div class="filtro-linha">
+					<div class="search">
+						<svg class="i sm"><use href="#i-search" /></svg>
+						<input id="lib-ar-filtro" type="search" placeholder="Filtrar artistas..." autocomplete="off" />
+					</div>
+					<span class="contagem" id="lib-ar-contagem"></span>
 				</div>
 				<div class="grid" id="g-lib-artists"></div>
 			</section>
@@ -2430,6 +2589,13 @@
 						</svg>
 					</button>
 				</div>
+				<div class="filtro-linha">
+					<div class="search">
+						<svg class="i sm"><use href="#i-search" /></svg>
+						<input id="lc-filtro" type="search" placeholder="Filtrar por título ou artista..." autocomplete="off" />
+					</div>
+					<span class="contagem" id="lc-contagem"></span>
+				</div>
 				<table class="tracks">
 					<thead>
 						<tr>
@@ -2437,7 +2603,7 @@
 							<th style="width: 36px">#</th>
 							<th>Título</th>
 							<th style="width: 70px">Dur.</th>
-							<th style="width: 70px"></th>
+							<th style="width: 120px"></th>
 						</tr>
 					</thead>
 					<tbody id="lc-rows"></tbody>
@@ -2726,6 +2892,11 @@
 		</div>
 		<span class="mp-tempo" id="mp-tempo">00:00 / 00:00</span>
 		<input type="range" id="mp-seek" min="0" max="1000" value="0" title="Progresso" />
+		<button class="ibtn" id="mp-shuffle" data-tip="Aleatório">
+			<svg class="i">
+				<use href="#i-shuffle" />
+			</svg>
+		</button>
 		<button class="ibtn" id="mp-prev" data-tip="Anterior">
 			<svg class="i f">
 				<use href="#i-prev" />
@@ -2747,17 +2918,19 @@
 			</svg>
 		</button>
 		<input type="range" id="mp-vol" min="0" max="100" value="70" title="Volume" />
+		<button class="ibtn" id="mp-lista" data-tip="Próximas">
+			<svg class="i">
+				<use href="#i-list" />
+			</svg>
+		</button>
 		<button class="ibtn" id="mp-max" data-tip="Descompactar">
 			<svg class="i sm">
 				<use href="#i-expand" />
 			</svg>
 		</button>
-		<button class="ibtn mp-fechar" id="mp-fechar" data-tip="Fechar">
-			<svg class="i sm">
-				<use href="#i-x" />
-			</svg>
-		</button>
 	</div>
+
+	<div class="mini-lista" id="mini-lista"></div>
 
 	<!-- ==========================================================================
          06. MODAIS

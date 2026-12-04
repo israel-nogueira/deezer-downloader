@@ -3,7 +3,7 @@
 // biblioteca, capas). O servidor nativo vive em server.js; a organização
 // dos downloads (índice, capas, .m3u8, retry) vive em organizer.js.
 
-const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, screen, Tray, Menu, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const createOrganizer = require('./organizer');
@@ -28,8 +28,9 @@ setInterval(() => {
 process.on('uncaughtException', (e) => lg.error('uncaughtException', e));
 process.on('unhandledRejection', (e) => lg.error('unhandledRejection', e instanceof Error ? e : String(e)));
 
-const MINI_W = 560;
+const MINI_W = 640;
 const MINI_H = 48;
+const MINI_LISTA_H = 280;
 const NORMAL_MIN_W = 900;
 const NORMAL_MIN_H = 600;
 const NORMAL_W = 1280;
@@ -39,13 +40,16 @@ const DEEZER_API = 'https://api.deezer.com';
 const API_TIMEOUT = 15000;
 const MAX_TRACKS = 5000;
 
-app.on('before-quit', () => LOG.fechar());
+app.on('before-quit', () => { encerrando = true; LOG.fechar(); });
 
 let janelaPrincipal = null;
+let tray = null;
+let encerrando = false; // true só quando o usuário escolhe "Fechar" na bandeja
 let servidor = null;
 let organizerRef = null;
 
 let modoMini = false;
+let miniListaAberta = false;
 let estadoAntesDeCompactar = null;
 let miniSaveTimer = null;
 let miniTopmostTimer = null;
@@ -135,6 +139,7 @@ function compactarJanela(win) {
   let y = Number.isFinite(Number(cfg.miniY)) ? Number(cfg.miniY) : wa.y + wa.height - MINI_H - 12;
 
   if (x < wa.x - MINI_W || x > wa.x + wa.width) x = wa.x + wa.width - MINI_W - 12;
+  if (x + MINI_W > wa.x + wa.width) x = wa.x + wa.width - MINI_W - 12;
   if (y < wa.y - MINI_H || y > wa.y + wa.height) y = wa.y + wa.height - MINI_H - 12;
 
   win.setMinimumSize(0, 0);
@@ -146,6 +151,8 @@ function compactarJanela(win) {
   win.setResizable(false);
   win.setMaximizable(false);
   win.setMinimizable(false);
+  win.setSkipTaskbar(true);
+  miniListaAberta = false;
 
   if (miniTopmostTimer) clearInterval(miniTopmostTimer);
   miniTopmostTimer = setInterval(() => {
@@ -174,6 +181,7 @@ function descompactarJanela(win) {
 
   win.setAlwaysOnTop(false);
   win.setSkipTaskbar(false);
+  miniListaAberta = false;
   win.setResizable(true);
   win.setMaximizable(true);
   win.setMinimizable(true);
@@ -195,6 +203,55 @@ function descompactarJanela(win) {
   writeConfig({ modoMini: false });
 
   if (janelaPrincipal) janelaPrincipal.webContents.send('win:modoMini', false);
+}
+
+// ===== Bandeja do sistema =====
+function mostrarApp() {
+  const w = janelaPrincipal;
+  if (!w || w.isDestroyed()) return null;
+  if (w.isMinimized()) w.restore();
+  w.show();
+  w.focus();
+  return w;
+}
+
+function criarTray() {
+  if (tray) return;
+  const icone = nativeImage
+    .createFromPath(path.join(__dirname, 'renderer', 'favicon.png'))
+    .resize({ width: 16, height: 16 });
+  tray = new Tray(icone);
+  tray.setToolTip('Deezer Player');
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      {
+        label: 'Abrir APP',
+        click: () => {
+          const w = mostrarApp();
+          if (w && modoMini) descompactarJanela(w);
+        }
+      },
+      {
+        label: 'Abrir mini-player',
+        click: () => {
+          const w = mostrarApp();
+          if (w && !modoMini) compactarJanela(w);
+        }
+      },
+      { type: 'separator' },
+      {
+        label: 'Fechar',
+        click: () => {
+          encerrando = true;
+          app.quit();
+        }
+      }
+    ])
+  );
+  tray.on('click', () => {
+    const w = mostrarApp();
+    if (w && modoMini) descompactarJanela(w);
+  });
 }
 
 // ===== IPC: janela =====
@@ -220,6 +277,31 @@ ipcMain.handle('win:descompactar', () => {
 });
 
 ipcMain.handle('win:estadoMini', () => ({ modoMini }));
+
+ipcMain.handle('win:miniLista', (event, aberto) => {
+  const win = janelaPrincipal;
+  if (!win || win.isDestroyed() || !modoMini) return { ok: false };
+  aberto = !!aberto;
+  if (aberto === miniListaAberta) return { ok: true };
+
+  const b = win.getBounds();
+  const wa = screen.getDisplayMatching(b).workArea;
+  let y;
+  let h;
+  if (aberto) {
+    h = MINI_H + MINI_LISTA_H;
+    y = Math.max(wa.y, b.y + b.height - h);
+  } else {
+    h = MINI_H;
+    y = b.y + b.height - MINI_H;
+  }
+
+  win.setResizable(true);
+  win.setBounds({ x: b.x, y, width: MINI_W, height: h }, false);
+  win.setResizable(false);
+  miniListaAberta = aberto;
+  return { ok: true };
+});
 
 ipcMain.handle('shell:open', async (event, url) => {
   const target = String(url || '');
@@ -1078,6 +1160,8 @@ function perfilCacheOk(chave) {
   return !!perfilCache[chave] && Date.now() - perfilCache[chave + 'At'] < PERFIL_TTL;
 }
 
+const normBusca = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
 // ---- Playlists do perfil (criadas por mim + que sigo) -----------------------
 async function perfilPlaylistsCarregar(forcar) {
   if (!forcar && perfilCacheOk('playlists')) return perfilCache.playlists;
@@ -1111,12 +1195,14 @@ async function perfilPlaylistsCarregar(forcar) {
   return resultado;
 }
 
-ipcMain.handle('profile:playlists', async (event, { index = 0, limit = 20, filtro = 'todas', forcar = false } = {}) => {
+ipcMain.handle('profile:playlists', async (event, { index = 0, limit = 20, filtro = 'todas', busca = '', forcar = false } = {}) => {
   try {
     const d = await perfilPlaylistsCarregar(!!forcar);
     let lista = d.itens;
     if (filtro === 'minhas') lista = lista.filter((p) => p.minha);
     else if (filtro === 'seguindo') lista = lista.filter((p) => !p.minha);
+    const b = normBusca(busca);
+    if (b) lista = lista.filter((p) => normBusca(p.title + ' ' + p.owner).includes(b));
 
     const i = Math.max(0, Number(index) || 0);
     const l = Math.min(100, Math.max(1, Number(limit) || 20));
@@ -1157,18 +1243,20 @@ async function perfilAlbunsCarregar(forcar) {
   return perfilCache.albums;
 }
 
-ipcMain.handle('profile:albums', async (event, { index = 0, limit = 20, forcar = false } = {}) => {
+ipcMain.handle('profile:albums', async (event, { index = 0, limit = 20, busca = '', forcar = false } = {}) => {
   try {
     const d = await perfilAlbunsCarregar(!!forcar);
+    const b = normBusca(busca);
+    const lista = b ? d.itens.filter((a) => normBusca(a.title + ' ' + a.artist).includes(b)) : d.itens;
     const i = Math.max(0, Number(index) || 0);
     const l = Math.min(100, Math.max(1, Number(limit) || 20));
     return {
       ok: true,
       data: {
-        total: d.itens.length,
+        total: lista.length,
         totalGeral: d.itens.length,
-        items: d.itens.slice(i, i + l),
-        hasMore: i + l < d.itens.length
+        items: lista.slice(i, i + l),
+        hasMore: i + l < lista.length
       }
     };
   } catch (e) {
@@ -1443,6 +1531,37 @@ ipcMain.handle('profile:favorites', async (event, { index = 0, limit = 20, forca
   }
 });
 
+// Busca por texto nas favoritas online: devolve os ids que casam (título/artista/álbum).
+// Metadados leves em cache (sem resolver preview/alternativas).
+const favBuscaCache = new Map(); // id -> texto normalizado
+ipcMain.handle('profile:favoriteBusca', async (event, { termo = '' } = {}) => {
+  try {
+    const b = normBusca(termo);
+    const f = await perfilFavIds(false);
+    if (!b) return { ok: true, data: { ids: f.ids } };
+    const faltam = f.ids.filter((id) => !favBuscaCache.has(id));
+    const txt = (t) => normBusca(`${t.title} ${t.artist} ${t.album}`);
+    for (let k = 0; k < faltam.length; k += 100) {
+      const lote = faltam.slice(k, k + 100);
+      try {
+        const r = await gwCall('song.getListData', { sng_ids: lote });
+        for (const t of (r && r.data) || []) favBuscaCache.set(String(t.SNG_ID), txt(mapTrackGw(t)));
+      } catch (e) { dlg.warn('favoriteBusca: lote falhou', e); }
+      const sem = lote.filter((id) => !favBuscaCache.has(id));
+      for (let q = 0; q < sem.length; q += 10) {
+        const rs = await Promise.allSettled(sem.slice(q, q + 10).map((id) => deezerPublic(`/track/${id}`)));
+        rs.forEach((x, n) => {
+          const id = sem[q + n];
+          favBuscaCache.set(id, x.status === 'fulfilled' && x.value.ok && x.value.data ? txt(mapTrackPublica(x.value.data)) : '');
+        });
+      }
+    }
+    return { ok: true, data: { ids: f.ids.filter((id) => (favBuscaCache.get(id) || '').includes(b)) } };
+  } catch (e) {
+    return perfilErro(e);
+  }
+});
+
 // Ids favoritos + mapa id favoritado -> id que já está no disco (inclui versão alternativa)
 ipcMain.handle('profile:favoritePendentes', async (event, { forcar = false } = {}) => {
   try {
@@ -1568,13 +1687,20 @@ function createWindow() {
   });
   ['focus', 'blur'].forEach((ev) => win.on(ev, () => wl.debug(ev)));
   win.webContents.on('render-process-gone', (e, d) => wl.error('render-process-gone', d));
+  // Fechar a janela só esconde (vai para a bandeja); sair de verdade é pelo menu da bandeja
+  win.on('close', (e) => {
+    if (encerrando) return;
+    e.preventDefault();
+    win.hide();
+  });
   win.on('moved', () => {
     if (!modoMini) return;
     clearTimeout(miniSaveTimer);
     miniSaveTimer = setTimeout(() => {
       if (!modoMini || !janelaPrincipal) return;
       const [x, y] = janelaPrincipal.getPosition();
-      writeConfig({ miniX: x, miniY: y });
+      const yBase = miniListaAberta ? y + janelaPrincipal.getSize()[1] - MINI_H : y;
+      writeConfig({ miniX: x, miniY: yBase });
     }, 500);
   });
 
@@ -1600,6 +1726,7 @@ app.whenReady().then(() => {
   splashSet(20, "Abrindo a janela…");
 
   janelaPrincipal = createWindow();
+  criarTray();
 
   const organizer = createOrganizer({
     apiCall,
@@ -1648,6 +1775,15 @@ app.whenReady().then(() => {
   ipcMain.handle('library:tracks', (event, rel) => organizer.faixas(rel));
   ipcMain.handle('library:ids', () => organizer.idsOffline());
   ipcMain.handle('library:path', (event, id) => organizer.caminhoDe(id));
+  ipcMain.handle('library:fsPath', (event, { id = '', url = '' } = {}) => {
+    try {
+      let u = id ? organizer.caminhoDe(id) : '';
+      if (!u && url && /^file:/i.test(url)) u = url;
+      return u ? require('url').fileURLToPath(u) : '';
+    } catch (e) {
+      return '';
+    }
+  });
   ipcMain.handle('library:artist', (event, nome) => organizer.faixasArtista(nome));
   ipcMain.handle('library:cover', (event, { tipo, id }) => organizer.libraryCover(tipo, id));
 

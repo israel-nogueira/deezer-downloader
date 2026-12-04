@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld('api', {
   profilePlaylists: (opts) => ipcRenderer.invoke('profile:playlists', opts),
   profileFavorites: (opts) => ipcRenderer.invoke('profile:favorites', opts),
   profileFavoriteIds: (opts) => ipcRenderer.invoke('profile:favoriteIds', opts),
+  profileFavoriteBusca: (opts) => ipcRenderer.invoke('profile:favoriteBusca', opts),
   profileFavoritePendentes: (opts) => ipcRenderer.invoke('profile:favoritePendentes', opts),
   profileAlbums: (opts) => ipcRenderer.invoke('profile:albums', opts),
 	// ===== Explorar =====
@@ -36,6 +37,7 @@ contextBridge.exposeInMainWorld('api', {
   winCompactar: () => ipcRenderer.invoke('win:compactar'),
   winDescompactar: () => ipcRenderer.invoke('win:descompactar'),
   winEstadoMini: () => ipcRenderer.invoke('win:estadoMini'),
+  winMiniLista: (aberto) => ipcRenderer.invoke('win:miniLista', !!aberto),
   onModoMini: (cb) => ipcRenderer.on('win:modoMini', (e, v) => cb(v)),
 
   // ===== Servidor local (deezer-downloader) =====
@@ -61,6 +63,7 @@ contextBridge.exposeInMainWorld('api', {
   faixas: (rel) => ipcRenderer.invoke('library:tracks', rel),
   libraryIds: () => ipcRenderer.invoke('library:ids'),
   libraryPath: (id) => ipcRenderer.invoke('library:path', id),
+  libraryFsPath: (opts) => ipcRenderer.invoke('library:fsPath', opts),
   libraryArtist: (nome) => ipcRenderer.invoke('library:artist', nome),
   libraryCover: (tipo, id) => ipcRenderer.invoke('library:cover', { tipo, id }),
 

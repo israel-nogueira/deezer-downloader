@@ -88,6 +88,44 @@
 
 	const albumKey = (artista, titulo) => norm(artista) + "|" + norm(titulo);
 
+	// Botão "copiar caminho do arquivo"
+	const cpBtn = '<button class="ibtn cp-path" data-tip="Copiar caminho do arquivo"><svg class="i sm"><use href="#i-copy"/></svg></button>';
+
+	// Filtro de linhas (tabelas de faixas) por texto
+	const filtrarLinhas = (inputId, tbodyId, contagemId) => {
+		const inp = document.getElementById(inputId);
+		const tb = document.getElementById(tbodyId);
+		if (!inp || !tb) return;
+		const f = norm(inp.value);
+		const rows = [...tb.querySelectorAll("tr.row")];
+		let vis = 0;
+		rows.forEach((r) => {
+			const alvo = r.querySelector(".t-cv") || r;
+			const ok = !f || norm(alvo.textContent).includes(f);
+			r.classList.toggle("filtrado-fora", !ok);
+			if (ok) vis++;
+		});
+		const ct = document.getElementById(contagemId);
+		if (ct) ct.textContent = rows.length ? (f ? `${vis} de ${rows.length}` : `${rows.length}`) : "";
+	};
+
+	// Filtro de cards (grids) por texto
+	const filtrarCards = (inputId, gridId, contagemId) => {
+		const inp = document.getElementById(inputId);
+		const grid = document.getElementById(gridId);
+		if (!inp || !grid) return;
+		const f = norm(inp.value);
+		const cards = [...grid.querySelectorAll(".card")];
+		let vis = 0;
+		cards.forEach((c) => {
+			const ok = !f || norm(c.textContent).includes(f);
+			c.classList.toggle("filtrado-fora", !ok);
+			if (ok) vis++;
+		});
+		const ct = document.getElementById(contagemId);
+		if (ct) ct.textContent = cards.length ? (f ? `${vis} de ${cards.length}` : `${cards.length}`) : "";
+	};
+
 	const offIds = new Set();
 	const offAlbumsFaixas = new Map();
 	const offPlaylistsFaixas = new Map();
@@ -185,20 +223,47 @@ const seloOffline =
     'Disponível</span>';
 	const coverCache = new Map();
 
+	const capaRemotaPend = new Map();
+	let capaRemotaFila = Promise.resolve();
+
+	// Fallback: capa do álbum via API quando não existe capa local (1 req por álbum, em fila)
+	function capaRemota(albumId) {
+		if (!albumId || !backend.albumInfo) return Promise.resolve("");
+		const chave = String(albumId);
+		if (capaRemotaPend.has(chave)) return capaRemotaPend.get(chave);
+
+		const p = capaRemotaFila.then(async () => {
+			let url = "";
+			try {
+				const r = await backend.albumInfo(chave);
+				const d = r && r.ok && r.data;
+				url = d ? d.cover_medium || d.cover || d.cover_big || "" : "";
+				if (url.includes("d41d8cd98f00b204e9800998ecf8427e")) url = "";
+			} catch (e) {
+				url = "";
+			}
+			await new Promise((res) => setTimeout(res, 120));
+			if (!url) capaRemotaPend.delete(chave);
+			return url;
+		});
+		capaRemotaFila = p;
+		capaRemotaPend.set(chave, p);
+		return p;
+	}
+
 	async function capaLocal(tipo, id) {
 		if (!tipo || !id || !backend.libraryCover) return "";
 		const chave = `${tipo}:${id}`;
 		if (coverCache.has(chave)) return coverCache.get(chave);
+		let url = "";
 		try {
-			const url = await backend.libraryCover(tipo, id);
-			if (url) {
-				coverCache.set(chave, url);
-				return url;
-			}
-			return "";
+			url = (await backend.libraryCover(tipo, id)) || "";
 		} catch (e) {
-			return "";
+			url = "";
 		}
+		if (!url && tipo === "album") url = await capaRemota(id);
+		if (url) coverCache.set(chave, url);
+		return url || "";
 	}
 
 	async function aplicarCapa(el) {
@@ -450,6 +515,7 @@ const seloOffline =
 			${showDur ? `<td>${dur}</td>` : ""}
 			<td><div class="acts">
 				${addPl}
+				${off && type === "track" ? cpBtn : ""}
 				${off ? "" : '<button class="ibtn" data-tip="Tocar"><svg class="i f"><use href="#i-play"/></svg></button>'}
 				${acao}
 			</div></td>
@@ -807,6 +873,8 @@ const seloOffline =
 		}
 		playlistsState.todas = plsMeta.length ? plsMeta : (lib.playlists || []);
 		renderPlaylistsTable();
+		filtrarCards("al-filtro", "g-lib-albums", "al-contagem");
+		filtrarCards("lib-ar-filtro", "g-lib-artists", "lib-ar-contagem");
 
 		[
 			...document.querySelectorAll(
@@ -1018,11 +1086,70 @@ const seloOffline =
 			<td>${f.n}</td>
 			<td><div class="t-cv"><div class="cv" style="background:${grad(f.n + 1)}"${cAttrs}></div><div><b>${esc(titulo)}</b><small>${who}${albumTxt ? " · " + albumTxt : ""}</small></div></div></td>
 			<td>${f.dur > 0 ? fmtT(f.dur) : "--:--"}</td>
-			<td><div class="acts">${addPl}${f.url ? '<button class="ibtn" data-tip="Tocar"><svg class="i f"><use href="#i-play"/></svg></button>' : ""}</div></td>
+			<td><div class="acts">${addPl}${f.url ? cpBtn : ""}${f.url ? '<button class="ibtn" data-tip="Tocar"><svg class="i f"><use href="#i-play"/></svg></button>' : ""}</div></td>
 			</tr>`;
 	}
 
 	let localFila = [];
+	let capasSemIdToken = 0;
+	const capasSemIdCache = new Map();
+
+	// Faixas locais sem ID do Deezer: acha a capa pesquisando "artista título" (aplica aos poucos)
+	async function capasFaixasSemId(faixas, tbl) {
+		const token = ++capasSemIdToken;
+		const fila = faixas.filter((f) => !f.id && !f.albumId && f.nome);
+		if (!fila.length || !backend.search) return;
+
+		const aplicar = (f, url) => {
+			if (!url || token !== capasSemIdToken) return;
+			const cv = tbl.querySelector(`tr[data-i="${f.n}"] .t-cv .cv`);
+			if (cv) cv.style.background = `url("${url}") center/cover`;
+		};
+
+		let k = 0;
+		let falhas = 0;
+
+		const worker = async () => {
+			while (k < fila.length && token === capasSemIdToken && falhas < 3) {
+				const f = fila[k++];
+				const base = String(f.nome).replace(/\.[a-z0-9]{2,4}$/i, "");
+				const sep = base.indexOf(" - ");
+				const artista = sep > 0 ? base.slice(0, sep).trim() : "";
+				const titulo = (sep > 0 ? base.slice(sep + 3) : base).replace(/\s*[\(\[].*?[\)\]]/g, "").trim();
+				const termo = `${artista} ${titulo}`.trim();
+				if (!termo) continue;
+
+				const chave = norm(termo);
+				if (capasSemIdCache.has(chave)) {
+					aplicar(f, capasSemIdCache.get(chave));
+					continue;
+				}
+
+				try {
+					const r = await backend.search("track", termo);
+					if (!r || !r.ok || !Array.isArray(r.data)) {
+						falhas++;
+						continue;
+					}
+					falhas = 0;
+					const validos = r.data.filter(
+						(t) => t && t.img_url && !String(t.img_url).includes("d41d8cd98f00b204e9800998ecf8427e")
+					);
+					const nArt = norm(artista);
+					const achado =
+						(nArt && validos.find((t) => { const na = norm(t.artist || ""); return na && (na.includes(nArt) || nArt.includes(na)); })) ||
+						validos[0];
+					const url = achado ? achado.img_url : "";
+					capasSemIdCache.set(chave, url);
+					aplicar(f, url);
+				} catch (e) {
+					falhas++;
+				}
+			}
+		};
+
+		await Promise.all([worker(), worker(), worker()]);
+	}
 
 	async function abrirLocal(rel, titulo, origem) {
 		const tbl = document.getElementById("lc-rows");
@@ -1038,6 +1165,10 @@ const seloOffline =
 
 		back.dataset.view = origem;
 		tbl.innerHTML = "";
+		const lcf = document.getElementById("lc-filtro");
+		if (lcf) lcf.value = "";
+		const lcc = document.getElementById("lc-contagem");
+		if (lcc) lcc.textContent = "";
 		showView("local");
 		const nav = document.querySelector(`.nav a[data-view="${origem}"]`);
 		if (nav) nav.classList.add("on");
@@ -1051,6 +1182,7 @@ const seloOffline =
 			};
 		}
 		localFila = [];
+		capasSemIdToken++;
 
 		let faixas = [];
 		try {
@@ -1102,6 +1234,10 @@ const seloOffline =
 		await enriquecerFaixas(faixas);
 		tbl.innerHTML = faixas.map((f) => linhaLocalHTML(f)).join("");
 		[...tbl.querySelectorAll(".t-cv .cv[data-cover-tipo]")].forEach((el) => aplicarCapa(el));
+
+		capasFaixasSemId(faixas, tbl).catch(() => {});
+
+		filtrarLinhas("lc-filtro", "lc-rows", "lc-contagem");
 
 		localFila = faixas
 			.filter((f) => f.id && f.url)
@@ -1159,6 +1295,15 @@ const seloOffline =
 		b.addEventListener("click", () => carregarBiblioteca())
 	);
 
+	[
+		["al-filtro", "g-lib-albums", "al-contagem"],
+		["lib-ar-filtro", "g-lib-artists", "lib-ar-contagem"],
+		["ar-pl-filtro", "ar-pl-conteudo", "ar-pl-contagem"],
+	].forEach(([i, g, c]) =>
+		document.getElementById(i)?.addEventListener("input", () => filtrarCards(i, g, c))
+	);
+	document.getElementById("lc-filtro")?.addEventListener("input", () => filtrarLinhas("lc-filtro", "lc-rows", "lc-contagem"));
+
 	/* ==========================================================================
 		07. PLAYER (fila de execução)
 		========================================================================== */
@@ -1185,6 +1330,7 @@ const seloOffline =
 	}
 
 	let curRow = null;
+	let curItem = null;
 	let seeking = false;
 	let mpSeeking = false;
 
@@ -1199,6 +1345,13 @@ const seloOffline =
 		if (p) p.catch(() => {});
 	};
 
+	// Extrai a URL de um background-image (aguenta ")" e espaços no caminho)
+	const urlDeBg = (bg) => {
+		const m = String(bg || "").match(/^\s*url\((["']?)(.*)\1\)\s*$/);
+		return m ? m[2] : "";
+	};
+	const bgCapa = (url) => (url ? `url("${String(url).replace(/"/g, "%22")}") center/cover` : "");
+
 	const montarItem = (row) => {
 		if (!row) return null;
 		const b = row.querySelector(".t-cv b");
@@ -1206,8 +1359,7 @@ const seloOffline =
 		const cv = row.querySelector(".t-cv .cv");
 		let cover = "";
 		if (cv && cv.style.backgroundImage) {
-			const m = cv.style.backgroundImage.match(/url\("?(.*?)"?\)/);
-			if (m) cover = m[1];
+			cover = urlDeBg(cv.style.backgroundImage);
 		}
 		return {
 			id: row.dataset.id || "",
@@ -1251,10 +1403,11 @@ const seloOffline =
 		document.getElementById("np-title").textContent = item.title || "—";
 		document.getElementById("np-artist").textContent = item.artist || "";
 		const coverEl = document.getElementById("np-cover");
-		coverEl.style.background = item.cover ? `url("${item.cover}") center/cover` : grad(1);
+		coverEl.style.background = bgCapa(item.cover) || grad(1);
 		const bAdd = document.getElementById("b-add-pl");
 		if (bAdd) bAdd.disabled = !item.id;
 		curRow = item.rowRef || null;
+		curItem = item;
 		tocandoAgora = { id: item.id || "", preview: item.preview || "" };
 		marcarTocando();
 		miniSync();
@@ -1905,6 +2058,10 @@ const seloOffline =
 
 			let lista = curAlbum.tracks || [];
 			if (soOffline) lista = lista.filter((t) => t.id && offIds.has(String(t.id)));
+			const fq = norm(document.getElementById("a-filtro")?.value || "");
+			if (fq) lista = lista.filter((t) => norm((t.title || "") + " " + ((t.artist && t.artist.name) || "")).includes(fq));
+			const ctAl = document.getElementById("a-contagem");
+			if (ctAl) ctAl.textContent = fq ? `${lista.length} de ${(curAlbum.tracks || []).length}` : `${(curAlbum.tracks || []).length}`;
 
 			const { total, paginas, visiveis } = paginar(lista, albumPag);
 
@@ -1914,7 +2071,7 @@ const seloOffline =
 
 			if (!visiveis.length) {
 				body.innerHTML = `<tr><td colspan="5" style="color:var(--mut);padding:18px 0">${
-				(curAlbum.tracks || []).length ? "Nada offline nesta página." : "Nenhuma faixa."
+				fq ? "Nada casou com o filtro." : (curAlbum.tracks || []).length ? "Nada offline nesta página." : "Nenhuma faixa."
 				}</td></tr>`;
 				return;
 			}
@@ -1923,10 +2080,16 @@ const seloOffline =
 			[...body.querySelectorAll(".t-cv .cv[data-cover-tipo]")].forEach((el) => aplicarCapa(el));
 		}
 
+		document.getElementById("a-filtro")?.addEventListener("input", () => {
+			albumPag.pagina = 0;
+			renderAlbumTracks();
+		});
+
 
 	function albumRowHTML(t, a) {
-		const bg = a.cover
-			? `background:url('${esc(a.cover)}') center/cover`
+		const capaBg = (a.playlist && t.album && t.album.cover) || a.cover;
+		const bg = capaBg
+			? `background:url('${esc(capaBg)}') center/cover`
 			: `background:${grad(t.track_position)}`;
 		const artistName = esc((t.artist && t.artist.name) || a.artist);
 		const artistId = (t.artist && t.artist.id) || "";
@@ -1963,6 +2126,7 @@ const seloOffline =
 			<td>${fmtT(t.duration)}</td>
 			<td><div class="acts">
 				${addPl}
+				${off ? cpBtn : ""}
 				${off || indis || !t.preview ? "" : '<button class="ibtn" data-tip="Tocar"><svg class="i f"><use href="#i-play"/></svg></button>'}
 				${rem}
 				${acao}
@@ -1986,6 +2150,8 @@ const seloOffline =
 		a.origemView = a.origemView || (a.origem === "artist" ? "artist" : "search");
 		curAlbum = a;
 		albumFila = [];
+		const afi = document.getElementById("a-filtro");
+		if (afi) afi.value = "";
 
 		const aAll = document.getElementById("a-all");
 		if (aAll) aAll.style.display = "none";
@@ -2107,6 +2273,8 @@ const seloOffline =
 		};
 		curAlbum = a;
 		albumFila = [];
+		const afi = document.getElementById("a-filtro");
+		if (afi) afi.value = "";
 
 		const aAll = document.getElementById("a-all");
 		if (aAll) aAll.style.display = "";
@@ -2542,7 +2710,7 @@ const seloOffline =
 	let arFila = [];
 
 	// paginação client-side da aba Álbuns do artista
-	const arAlbuns = { todas: [], pagina: 0, porPagina: 20 };
+	const arAlbuns = { todas: [], pagina: 0, porPagina: 20, filtro: "" };
 
 	// paginação client-side da página de álbum/playlist
 	const albumPag = { pagina: 0, porPagina: 20 };
@@ -2679,7 +2847,7 @@ const seloOffline =
 					<td>${n}</td>
 					<td><div class="t-cv"><div class="cv" style="${bg}"${cAttrs}></div><div><b>${checkOff(x.offline)}${esc(x.titulo)}</b>${albLink ? `<small>${albLink}</small>` : ""}</div></div></td>
 					<td>${x.dur > 0 ? fmtT(x.dur) : "--:--"}</td>
-					<td><div class="acts">${addPl}${x.url ? '<button class="ibtn" data-tip="Tocar"><svg class="i f"><use href="#i-play"/></svg></button>' : ""}</div></td>
+					<td><div class="acts">${addPl}${x.offline && x.url ? cpBtn : ""}${x.url ? '<button class="ibtn" data-tip="Tocar"><svg class="i f"><use href="#i-play"/></svg></button>' : ""}</div></td>
 					</tr>`;
 			})
 			.join("");
@@ -2699,6 +2867,10 @@ const seloOffline =
 
 		let lista = arAlbuns.todas;
 		if (soOffline) lista = lista.filter((a) => a.temOffline);
+		const fa = norm(arAlbuns.filtro);
+		if (fa) lista = lista.filter((a) => norm(a.title).includes(fa));
+		const ctA = document.getElementById("ar-al-contagem");
+		if (ctA) ctA.textContent = arAlbuns.todas.length ? (fa ? `${lista.length} de ${arAlbuns.todas.length}` : `${arAlbuns.todas.length}`) : "";
 
 		const { total, paginas, ini, visiveis } = paginar(lista, arAlbuns);
 
@@ -2708,7 +2880,7 @@ const seloOffline =
 
 		if (!visiveis.length) {
 			grid.innerHTML = `<small style="color:var(--mut)">${
-			arAlbuns.todas.length ? "Nada offline nesta aba." : "Nenhum álbum disponível."
+			fa ? "Nada casou com o filtro." : arAlbuns.todas.length ? "Nada offline nesta aba." : "Nenhum álbum disponível."
 			}</small>`;
 			return;
 		}
@@ -2783,6 +2955,7 @@ const seloOffline =
 			<td>${fmtT(t.duration)}</td>
 			<td><div class="acts">
 				${addPl}
+				${off ? cpBtn : ""}
 				${off ? "" : '<button class="ibtn" data-tip="Tocar"><svg class="i f"><use href="#i-play"/></svg></button>'}
 				${acao}
 			</div></td>
@@ -2826,7 +2999,10 @@ const seloOffline =
 		document.getElementById("ar-pic").style.backgroundImage = "";
 		document.getElementById("t-artist-top").innerHTML = "";
 		document.getElementById("ar-albums").innerHTML = "";
-		document.getElementById("ar-panel-playlists").innerHTML = "";
+		document.getElementById("ar-pl-conteudo").innerHTML = "";
+		arAlbuns.filtro = "";
+		["ar-al-filtro", "ar-pl-filtro"].forEach((id) => { const el = document.getElementById(id); if (el) el.value = ""; });
+		["ar-al-contagem", "ar-pl-contagem"].forEach((id) => { const el = document.getElementById(id); if (el) el.textContent = ""; });
 		document.getElementById("ar-contagem").textContent = "";
 		sub.textContent = "Carregando...";
 		tabAtiva("musicas");
@@ -2964,11 +3140,12 @@ const seloOffline =
 		renderAlbunsArtista();
 
 		// 6) Aba Playlists
-		const plEl = document.getElementById("ar-panel-playlists");
+		const plEl = document.getElementById("ar-pl-conteudo");
 		plEl.innerHTML = playlists.length
 			? `<div class="grid">${playlists.map((p, i) => artistPlaylistCardHTML(p, i)).join("")}</div>`
 			: '<p style="color: var(--mut)">Nenhuma playlist com faixas deste artista.</p>';
 		[...plEl.querySelectorAll(".cv[data-cover-tipo]")].forEach((el) => aplicarCapa(el));
+		filtrarCards("ar-pl-filtro", "ar-pl-conteudo", "ar-pl-contagem");
 
 		// 7) Capa do artista
 		if (artistaIdParaCapa) {
@@ -2988,6 +3165,11 @@ const seloOffline =
 	});
 	document.getElementById("ar-pag-albuns-next")?.addEventListener("click", () => {
 		arAlbuns.pagina++;
+		renderAlbunsArtista();
+	});
+	document.getElementById("ar-al-filtro")?.addEventListener("input", (e) => {
+		arAlbuns.filtro = e.target.value;
+		arAlbuns.pagina = 0;
 		renderAlbunsArtista();
 	});
 
@@ -3070,7 +3252,7 @@ const seloOffline =
 		========================================================================== */
 	let favsBusy = false;
 
-	const favsState = { sig: "", faixas: [], orig: [], page: 1, datas: {} };
+	const favsState = { sig: "", faixas: [], orig: [], page: 1, datas: {}, filtro: "" };
 
 	async function renderFavs(forcar = false) {
 		const tbl = document.getElementById("t-favs");
@@ -3132,10 +3314,22 @@ const seloOffline =
 
 	function favsRenderPagina() {
 		const tbl = document.getElementById("t-favs");
-		const lista = favsState.faixas;
+		const ff = norm(favsState.filtro);
+		const lista = ff
+			? favsState.faixas.filter((x) => norm(x.nome + " " + (x.albumTitle || "")).includes(ff))
+			: favsState.faixas;
+		const ctF = document.getElementById("fv-contagem");
+		if (ctF) ctF.textContent = ff ? `${lista.length} de ${favsState.faixas.length}` : `${favsState.faixas.length}`;
 		const pages = Math.max(1, Math.ceil(lista.length / PG));
 		if (favsState.page > pages) favsState.page = pages;
 		const ini = (favsState.page - 1) * PG;
+
+		if (!lista.length) {
+			tbl.innerHTML = linhaVazia("Nada casou com o filtro.", 8);
+			pagerRender(document.getElementById("fv-pager"), 1, 0, () => {});
+			marcarTocando();
+			return;
+		}
 
 		tbl.innerHTML = lista
 			.slice(ini, ini + PG)
@@ -3159,7 +3353,7 @@ const seloOffline =
 					<td><span class="tag d">Deezer</span></td>
 					<td>${fmtData(favsState.datas[String(f.id)])}</td>
 					<td>${f.dur > 0 ? fmtT(f.dur) : "--:--"}</td>
-					<td><div class="acts">${addPl}<button class="ibtn" data-tip="Tocar"><svg class="i f"><use href="#i-play"/></svg></button></div></td>
+					<td><div class="acts">${addPl}${cpBtn}<button class="ibtn" data-tip="Tocar"><svg class="i f"><use href="#i-play"/></svg></button></div></td>
 					</tr>`;
 			})
 			.join("");
@@ -3188,6 +3382,12 @@ const seloOffline =
 		favsState.page = 1;
 		favsRenderPagina();
 	}
+
+	document.getElementById("fv-filtro")?.addEventListener("input", (e) => {
+		favsState.filtro = e.target.value;
+		favsState.page = 1;
+		if (favsState.faixas.length) favsRenderPagina();
+	});
 
 	async function toggleFav(id, btnEl) {
 		const fid = String(id || "");
@@ -3494,6 +3694,31 @@ document.addEventListener("click", (e) => {
 			addPlCriar.disabled = false;
 		}
 	};
+
+	document.addEventListener(
+		"click",
+		async (e) => {
+			const b = e.target.closest(".cp-path");
+			if (!b) return;
+			e.stopPropagation();
+			e.preventDefault();
+			const row = b.closest("tr.row");
+			const id = row?.dataset.localId || row?.dataset.id || "";
+			const prev = row?.dataset.preview || "";
+			try {
+				const p = await backend.libraryFsPath({ id, url: /^file:/i.test(prev) ? prev : "" });
+				if (!p) {
+					mostrarErro("Arquivo não encontrado no disco.");
+					return;
+				}
+				await navigator.clipboard.writeText(p);
+				mostrarToast("Caminho copiado");
+			} catch (err) {
+				mostrarErro("Não foi possível copiar: " + (err.message || err));
+			}
+		},
+		true
+	);
 
 	document.addEventListener("click", (e) => {
 		const b = e.target.closest(".pl-add");
@@ -3991,10 +4216,10 @@ document.addEventListener("click", (e) => {
 		ABAS LOCAL | ONLINE (Mais queridas e Playlists)
 		========================================================================== */
 	const ON_PAGE = 30;
-	const onPl = { index: 0, filtro: "todas", carregando: false, baixando: false, total: null };
-	const onFav = { index: 0, carregando: false, rodando: false, parar: false, total: null, filtro: false, pend: [], locais: {}, indisp: new Set(), ids: [], lista: [], det: new Map(), page: 1, tok: 0, datas: {}, ordem: "desc" };
+	const onPl = { index: 0, filtro: "todas", busca: "", carregando: false, baixando: false, total: null };
+	const onFav = { index: 0, carregando: false, rodando: false, parar: false, total: null, filtro: false, pend: [], locais: {}, indisp: new Set(), ids: [], lista: [], det: new Map(), page: 1, tok: 0, datas: {}, ordem: "desc", busca: "", buscaSet: null };
 	const abas = { fv: "local", pl: "local", al: "local" };
-	const onAl = { index: 0, carregando: false, total: null };
+	const onAl = { index: 0, busca: "", carregando: false, total: null };
 	const onEl = (id) => document.getElementById(id);
 
 	function onErroMsg(r) {
@@ -4082,7 +4307,7 @@ document.addEventListener("click", (e) => {
 				body.innerHTML = '<small style="color: var(--mut)">Carregando…</small>';
 				mais.style.display = "none";
 			}
-			const r = await backend.profileAlbums({ index: onAl.index, limit: ON_PAGE, forcar });
+			const r = await backend.profileAlbums({ index: onAl.index, limit: ON_PAGE, busca: onAl.busca, forcar });
 			if (!r || !r.ok) {
 				body.innerHTML = `<small style="color: var(--mut)">${esc(onErroMsg(r))}</small>`;
 				if (r && r.error === "sessao-expirada") abrirModalLogin();
@@ -4092,7 +4317,7 @@ document.addEventListener("click", (e) => {
 			onAl.total = d.totalGeral;
 			atualizarAbas();
 			if (reset) body.innerHTML = "";
-			if (reset && !d.items.length) body.innerHTML = '<small style="color: var(--mut)">Nenhum álbum favoritado.</small>';
+			if (reset && !d.items.length) body.innerHTML = `<small style="color: var(--mut)">${onAl.busca ? "Nenhum álbum encontrado." : "Nenhum álbum favoritado."}</small>`;
 			body.insertAdjacentHTML("beforeend", d.items.map((a, i) => onAlCardHTML(a, onAl.index + i)).join(""));
 			onAl.index += d.items.length;
 			mais.style.display = d.hasMore ? "" : "none";
@@ -4129,7 +4354,7 @@ document.addEventListener("click", (e) => {
 				body.innerHTML = linhaVazia("Carregando…", 4);
 				mais.style.display = "none";
 			}
-			const r = await backend.profilePlaylists({ index: onPl.index, limit: ON_PAGE, filtro: onPl.filtro, forcar });
+			const r = await backend.profilePlaylists({ index: onPl.index, limit: ON_PAGE, filtro: onPl.filtro, busca: onPl.busca, forcar });
 			if (!r || !r.ok) {
 				body.innerHTML = linhaVazia(onErroMsg(r), 4);
 				if (r && r.error === "sessao-expirada") abrirModalLogin();
@@ -4198,7 +4423,7 @@ document.addEventListener("click", (e) => {
 	/* ---------- Online: favoritas ---------- */
 	function onFavAcaoHTML(id, idLocal) {
 		const lid = String(idLocal || id);
-		if (offFavs.has(String(id)) || offFavs.has(lid)) return STATUS_TAG.done;
+		if (offFavs.has(String(id)) || offFavs.has(lid)) return cpBtn + STATUS_TAG.done;
 		if (onFav.indisp.has(String(id))) return STATUS_TAG.indisp;
 		return '<button class="dl"><svg class="i sm"><use href="#i-download"/></svg>Baixar</button>';
 	}
@@ -4250,6 +4475,9 @@ document.addEventListener("click", (e) => {
 			if (reset) {
 				body.innerHTML = linhaVazia("Carregando…", 6);
 				onEl("on-fav-pager").innerHTML = "";
+				onFav.busca = "";
+				onFav.buscaSet = null;
+				if (onEl("on-fav-busca")) onEl("on-fav-busca").value = "";
 				const ri = await backend.profileFavoritePendentes({ forcar });
 				if (!ri || !ri.ok) {
 					body.innerHTML = linhaVazia(onErroMsg(ri), 6);
@@ -4277,11 +4505,13 @@ document.addEventListener("click", (e) => {
 
 	function onFavMontarLista() {
 		onFav.pend = onFav.ids.filter((id) => !offFavs.has(id) && !offFavs.has(String(onFav.locais[id] || "")));
-		const base = onFav.filtro ? onFav.pend : onFav.ids;
+		let base = onFav.filtro ? onFav.pend : onFav.ids;
+		if (onFav.buscaSet) base = base.filter((id) => onFav.buscaSet.has(id));
 		onFav.lista = onFav.ordem === "asc" ? base.slice().reverse() : base;
 		onEl("on-fav-contagem").textContent = onFav.filtro
 			? `${onFav.pend.length} fora do Local de ${onFav.ids.length}` + (onFav.indisp.size ? ` · ${onFav.indisp.size} indisponíveis` : "")
 			: `${onFav.ids.length} no total`;
+		if (onFav.buscaSet) onEl("on-fav-contagem").textContent += ` · ${base.length} encontradas`;
 	}
 
 	async function onFavRenderPagina() {
@@ -4295,7 +4525,7 @@ document.addEventListener("click", (e) => {
 		const ids = lista.slice(ini, ini + PG);
 
 		if (!ids.length) {
-			body.innerHTML = linhaVazia(onFav.filtro ? "Todas as favoritas já foram baixadas." : "Nenhuma música favoritada.", 6);
+			body.innerHTML = linhaVazia(onFav.buscaSet ? "Nada casou com o filtro." : onFav.filtro ? "Todas as favoritas já foram baixadas." : "Nenhuma música favoritada.", 6);
 			pagerRender(pager, 1, 0, () => {});
 			return;
 		}
@@ -4536,6 +4766,58 @@ document.addEventListener("click", (e) => {
 		onContagens(true);
 		if (abas.pl === "online") onPlaylistsCarregar(true, true);
 	});
+	const onDebounce = (fn, ms = 350) => {
+		let t;
+		return (...a) => {
+			clearTimeout(t);
+			t = setTimeout(() => fn(...a), ms);
+		};
+	};
+	const onEsperar = async (est) => {
+		for (let k = 0; k < 100 && est.carregando; k++) await new Promise((r) => setTimeout(r, 100));
+	};
+
+	onEl("on-fav-busca")?.addEventListener(
+		"input",
+		onDebounce(async () => {
+			const inp = onEl("on-fav-busca");
+			const termo = inp.value.trim();
+			if (!onFav.ids.length) return;
+			onFav.busca = termo;
+			if (!termo) {
+				onFav.buscaSet = null;
+			} else {
+				onEl("t-online-fav").innerHTML = linhaVazia("Buscando…", 6);
+				const r = await backend.profileFavoriteBusca({ termo });
+				if (inp.value.trim() !== termo) return;
+				if (!r || !r.ok) {
+					onEl("t-online-fav").innerHTML = linhaVazia(onErroMsg(r), 6);
+					if (r && r.error === "sessao-expirada") abrirModalLogin();
+					return;
+				}
+				onFav.buscaSet = new Set(r.data.ids.map(String));
+			}
+			onFav.page = 1;
+			onFavMontarLista();
+			await onFavRenderPagina();
+		})
+	);
+	onEl("on-pl-busca")?.addEventListener(
+		"input",
+		onDebounce(async () => {
+			await onEsperar(onPl);
+			onPl.busca = onEl("on-pl-busca").value.trim();
+			onPlaylistsCarregar(true);
+		})
+	);
+	onEl("on-al-busca")?.addEventListener(
+		"input",
+		onDebounce(async () => {
+			await onEsperar(onAl);
+			onAl.busca = onEl("on-al-busca").value.trim();
+			onAlbunsCarregar(true);
+		})
+	);
 	onEl("on-pl-filtro")?.addEventListener("change", (e) => {
 		onPl.filtro = e.target.value;
 		onPlaylistsCarregar(true);
@@ -4643,18 +4925,15 @@ document.addEventListener("click", (e) => {
 		const artista = document.getElementById("mp-artista");
 
 		const row = curRow;
-		if (row && row.isConnected) {
-			const b = row.querySelector(".t-cv b");
-			const small = row.querySelector(".t-cv small");
-			const cv = row.querySelector(".t-cv .cv");
-			if (titulo) titulo.textContent = b ? b.textContent : "—";
-			if (artista) artista.textContent = small ? small.textContent : "—";
-			if (capa && cv) capa.style.background = cv.style.background || grad(1);
-		} else {
-			if (titulo) titulo.textContent = "—";
-			if (artista) artista.textContent = "—";
-			if (capa) capa.style.background = grad(1);
-		}
+		const it = curItem;
+		const rowOk = row && row.isConnected;
+		const b = rowOk ? row.querySelector(".t-cv b") : null;
+		const small = rowOk ? row.querySelector(".t-cv small") : null;
+		const cv = rowOk ? row.querySelector(".t-cv .cv") : null;
+		const urlCapaAtual = (it && it.cover) || (cv ? urlDeBg(cv.style.backgroundImage) : "");
+		if (titulo) titulo.textContent = (b && b.textContent) || (it && it.title) || "\u2014";
+		if (artista) artista.textContent = (small && small.textContent) || (it && it.artist) || "\u2014";
+		if (capa) capa.style.background = bgCapa(urlCapaAtual) || grad(1);
 
 		if (mpUVol) mpUVol.setAttribute("href", audio.muted || audio.volume === 0 ? "#i-mute" : "#i-vol");
 		if (mpTempo) mpTempo.textContent = `${fmtT(audio.currentTime)} / ${fmtT(audio.duration)}`;
@@ -4662,6 +4941,91 @@ document.addEventListener("click", (e) => {
 			mpSeek.value = (audio.currentTime / audio.duration) * 1000;
 			fill(mpSeek);
 		}
+
+		const mpShuffle = document.getElementById("mp-shuffle");
+		const bSh = document.getElementById("b-shuffle");
+		if (mpShuffle && bSh) mpShuffle.classList.toggle("on", bSh.classList.contains("on"));
+
+		miniListaRender();
+	}
+
+	let miniListaAberta = false;
+
+	let miniListaFilaRef = null;
+
+	function miniListaRender() {
+		const box = document.getElementById("mini-lista");
+		if (!box || !miniListaAberta) return;
+
+		if (miniListaFilaRef !== fila) {
+			miniListaFilaRef = fila;
+			box.textContent = "";
+
+			if (!fila.length) {
+				const v = document.createElement("div");
+				v.className = "ml-vazio";
+				v.textContent = "Fila vazia";
+				box.appendChild(v);
+				return;
+			}
+
+			fila.forEach((item, idx) => {
+				const el = document.createElement("div");
+				el.className = "ml-item";
+
+				const n = document.createElement("span");
+				n.className = "ml-n";
+				n.textContent = String(idx + 1);
+
+				const cv = document.createElement("div");
+				cv.className = "ml-cv";
+				const urlLive = item.cover || (item.rowRef && item.rowRef.isConnected ? urlDeBg(item.rowRef.querySelector(".t-cv .cv")?.style.backgroundImage) : "");
+				cv.style.background = bgCapa(urlLive) || grad(1);
+
+				const meta = document.createElement("div");
+				meta.className = "ml-meta";
+				const b = document.createElement("b");
+				b.textContent = item.title || "—";
+				const s = document.createElement("small");
+				s.textContent = item.artist || "";
+				meta.append(b, s);
+
+				el.append(n, cv, meta);
+				el.addEventListener("click", () => {
+					filaIdx = idx;
+					tocarItem(fila[filaIdx]);
+				});
+				box.appendChild(el);
+			});
+		}
+
+		const itens = box.querySelectorAll(".ml-item");
+		itens.forEach((el, i) => el.classList.toggle("on", i === filaIdx));
+		itens[filaIdx]?.scrollIntoView({ block: "nearest" });
+	}
+
+	function miniListaReset() {
+		miniListaAberta = false;
+		miniListaFilaRef = null;
+		document.body.classList.remove("mini-lista-on");
+		document.getElementById("mp-lista")?.classList.remove("on");
+	}
+
+	async function setMiniLista(ativo) {
+		if (ativo === miniListaAberta) return;
+		if (ativo) {
+			miniListaAberta = true;
+			miniListaFilaRef = null;
+			await backend.winMiniLista?.(true);
+			document.body.classList.add("mini-lista-on");
+			miniListaRender();
+		} else {
+			miniListaAberta = false;
+			miniListaFilaRef = null;
+			document.body.classList.remove("mini-lista-on");
+			await backend.winMiniLista?.(false);
+		}
+		document.getElementById("mp-lista")?.classList.toggle("on", miniListaAberta);
 	}
 
 	async function setModoMini(ativo) {
@@ -4673,15 +5037,20 @@ document.addEventListener("click", (e) => {
 			miniSync();
 			await backend.winCompactar?.();
 		} else {
+			miniListaReset();
 			await backend.winDescompactar?.();
 		}
 	}
 
 	document.getElementById("b-mini")?.addEventListener("click", () => setModoMini(true));
 	document.getElementById("mp-max")?.addEventListener("click", () => setModoMini(false));
-	document.getElementById("mp-fechar")?.addEventListener("click", () => backend.win("close"));
 	document.getElementById("mp-prev")?.addEventListener("click", () => step(-1));
 	document.getElementById("mp-next")?.addEventListener("click", () => step(1));
+	document.getElementById("mp-shuffle")?.addEventListener("click", () => {
+		document.getElementById("b-shuffle")?.click();
+		miniSync();
+	});
+	document.getElementById("mp-lista")?.addEventListener("click", () => setMiniLista(!miniListaAberta));
 	document.getElementById("mp-play")?.addEventListener("click", () => {
 		if (!audio.src) {
 			const tbody =
@@ -4703,6 +5072,7 @@ document.addEventListener("click", (e) => {
 			modoMini = v;
 			document.body.classList.toggle("modo-mini", v);
 			if (v) miniSync();
+			else miniListaReset();
 		});
 	}
 
