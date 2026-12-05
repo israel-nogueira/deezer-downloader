@@ -1607,12 +1607,23 @@
 	document.getElementById("b-prev").addEventListener("click", () => step(-1));
 	document.getElementById("b-next").addEventListener("click", () => step(1));
 
+	// botões da miniatura da barra de tarefas (Windows)
+	if (backend.onPlayerCmd) {
+		backend.onPlayerCmd((cmd) => {
+			if (cmd === "prev") step(-1);
+			else if (cmd === "next") step(1);
+			else if (cmd === "toggle") bPlay.click();
+		});
+	}
+
 	audio.addEventListener("play", () => {
+		if (backend.playerEstado) backend.playerEstado(true);
 		uPlay.setAttribute("href", "#i-pause");
 		const mp = document.getElementById("mp-u-play");
 		if (mp) mp.setAttribute("href", "#i-pause");
 	});
 	audio.addEventListener("pause", () => {
+		if (backend.playerEstado) backend.playerEstado(false);
 		uPlay.setAttribute("href", "#i-play");
 		const mp = document.getElementById("mp-u-play");
 		if (mp) mp.setAttribute("href", "#i-play");

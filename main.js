@@ -181,6 +181,7 @@ function descompactarJanela(win) {
 
   win.setAlwaysOnTop(false);
   win.setSkipTaskbar(false);
+  setTimeout(atualizarThumbar, 300);
   miniListaAberta = false;
   win.setResizable(true);
   win.setMaximizable(true);
@@ -277,6 +278,67 @@ ipcMain.handle('win:descompactar', () => {
 });
 
 ipcMain.handle('win:estadoMini', () => ({ modoMini }));
+
+// ===== Miniatura da barra de tarefas: botões anterior / play-pause / próxima =====
+const THUMB_B64 = {
+  prev: ['iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABBUlEQVR42r2TvUoDQRSFv5OsP2ClIIgWPkOKVKI+grWdtQ+hhWBpaWVl61uIhZDaztLSxsJCTfJZZBaWJRsFwQMDc+bee+bMYRf+iDSJ2i9n0yTTdrMaIPNqP0Lt/abpVD1XD5pDalVzddBw09jM9i/OcFn4cnkW6q76oN41Rdu2XoEx8K72k3wmmagnwAjYA96aA1VLoKpXGdwCroBjQGAC9BcJ1PhQj4BrYLsMToGldmNXsgKbZdV8LroEVpPcAAPgvjhNcbFQYFJCHJcQn5IcAmel1iv1ToH1cttaCXFFTZILYB94BjYWhXgL7ACPhX8lUa2SjNQhMGy4/fun/H8/Uxe+AfxUkUZJIjk5AAAAAElFTkSuQmCC', 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAB3UlEQVR42u2WMWvWYBSFn5PELiJOFtdOooO4CE511L9Q6aA/wf4AB91VUBA3cXF1dRMni9BBEJdCVym00En4THIcvIHwlS/Jm7RI6XchvCEvuffc856cXFjGeQ8t2rB9bE+Sz1R3tmU7H8vARWCl9aiWdJRQPJdUxX0mqR76YhHra9uHtn/Fut11PHNdNzku2X5l+3oDJAXAe/+LKtbdPgDtArbXbf+Id68tAtCFqAQM/GmtncAl1bYv2H4KfAZuRJ6FUfToY/5a2LWk0vZN4C1wB6gDeFcNsokqLyTV0flj4GsULwNwb/5irH+Eskvba8Ab4F7sVZF3kGdkI7rOo+vK9kPgWxSvomiekq9INZYovAq8BDZaXedjqExhQEH9JrATxUd1PVWEq8CVhpSpdp0CwIAlPQduAV/iCBWf3OkzIMkhwp+S7gJPwqCyPsM5sSMIEeYhyGfAOvA92KhT2RhrRHWwUUhqzOdF5EtiY5IThhHlkn5L2gLuA3vBRjVEpNkA4XWqPY5EAeQTcBt41xJoOQVA54+oLc5GG5IOJD0CHgD7fbacDfz8UgTasPEh2Pg4N1l1j2Shbtu+ClwOAAJmkvZGjmQrkmb/YyjNusa3IWO55iiuWcYyTjj+AgDkHQUC/Lz2AAAAAElFTkSuQmCC'],
+  play: ['iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAA6UlEQVR42rWTPUrFUBCFv2OC+jZhYWtj5RIEN2JrIwhipytwB/bWijsQXiluwcIVqLzks/AGQsgzBnVguMy9M2fOnR/4D1GrvwCJujE7q3qinvbuazU/AajLeeWXPKj7U98ao/gBNMAh8KheqoskjVoN2YwBBKiAd2ALuACW6lGSJolTAJ1UgMAK2APu1Ft1txQ4UwAdmz7lHWDRe/sWoC1aAa/AcZKDJM8ASVqAeqwhpYibxb4BzpO8dHPRBa8DqIo+AWdJ7rs2J1kNnetBZkr1r0vwW+l/Oxa8bqC2f70TYwMza4nm+H8CK62ApZ/fGMMAAAAASUVORK5CYII=', 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAABE0lEQVR42u2WOwoCMRCGZ33UPgqxF/EU4jE8gTfwInoFe29g7y0ESwVBrNR1P5sEw7KuETIRZP8mgQ37f0wmMyNSqZKHgBpQ+5V53dk3YhonZu0BK2BUBBUDoA08gAswt+ZAw57RBugAB17aAmP1aOQATkAG3AxEBiyBrlqSFgBY44dZAXbAVCVJSwCs7s5+DQyDXosHACYaqdmfgyapJ4BVGjxJvwSw3+65JO3EikD+Wuy5PTAD6u9eiVZ9z8zaE5G+iCSxIpB/GQP3X5oA4WuDJ0BR4oWpjh4AqWp/+FCKdYrPF81Ip/yWABwdY70G9AagBVyN+UK1BZeMZBtgEnUkc8yarrHqGOY7Hf/CPJFK/6onlpBka/rdqMAAAAAASUVORK5CYII='],
+  pause: ['iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAqklEQVR42s2TTQrCQAyFv9cWt/XvAgXvf4/eQegFRNBlxT43qdQyg4oKvk3CN5lMEiZiJtsafUnOsa9Jidfr4IOkU/AaKCLsLOmaLNv20vbe9tF2Ozlvgx1s74IVAFWiom1UsZ7wDbAK/+FOlWjrAjjsnA1h7yoyc9FsPimWTfCW/jeBM8yvJlCGFZ+24GdfuQQaoAR6SV3wBlhEWCep/80yTf94rO6QY6Nu/khSupNMhQYAAAAASUVORK5CYII=', 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAA9ElEQVR42u2XzQrCMBCEZ2rwIv6BB8/iI/t8ehXBgoKXWh0vK5S62liFKmQhkHa/bKYbSnaBZB0bmwBJLkNSbbj/yoB91djhCpKnGjsA0HfCHEle3lJ1T6ekiaS1pFzSXtLO5ivzB0nB5ivz7YzNbSzNn3l7hYgMzQAMa+9HDjsCMH13jxCRkDMA2bjYmtLhSmNKAL3KselTAawEY+3Z414xD5Z1/RckAUlAEpAEJAFJQIjkVLlW1cA1XsFtr2NaYEaw2TePQE4WYrP1cVHaA7BwhB5Ibu+1I0lJmlsBW7cNyeKvGxPvmPSkMaHTmFxT//fTdgMFgn3iZmw3wQAAAABJRU5ErkJggg=='],
+  next: ['iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAABD0lEQVR42qWTPUoEQRCFv7czrCKCGnkDE9HYRFOPIRiaG5spaCRewCuYab4s7IbiDdRAMDEw8Gf6GVgDYzO7jExB09Vdr97rruqGnqbmwvYAsCTnwIjV8Woua4C7m23FvGV7OfyySWZ7z/aJ7aM2ghp8YfvB9nadbHsY/ql/7akpnB/1DdgExraPJSVJn7YL4B34Bl6bCTlBASRgETi3fWt7I4pWAGWMmQT1Xgq1fWBq+xBorfygQ3tXgPW85fMIHCcogXtgV9LZLLF8swqlIXAF7EgaRRGruNafq5QZwSrwAhxIuotWLUj6sL0U+LU2ghTzDXAp6TFUE/AVsQlwDTx3eZlFn8+EpNTrM/3HfgAS+JJFanZopwAAAABJRU5ErkJggg==', 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAB30lEQVR42u2WP2sVURDFf2ffPiWN/wpBUwUE6yCIWNja6ecIaLCxyBewsNVYWMbCVrCIdhYqaGltk0ZCEMEiBJLdPRaZhWV9ebt3w3spkoHlXnb3zj33zLkzA2d22k2zcGr7P7+SPMRRZjs7EQZsZ5KqmI8klQnALwJN4PuSdpPos33V9mvbizWISdROot32N9t/bG/H+DLe5ykALvnQftl+2Pg+6gHgZ6wtY9w4CkDWEZ4d4BrwzvYr2xcklbbzaWwAB4AbY3HUj10CGzccrADfbd+TVEjyFIFqwjMIQO1sFCBuAp9sP7M9llT1iusUS7liOVDFfA34bHtZUhFMZLMGUP+vYOM28MX2U0lVrY1ZA2iyUQILwHPbH2zfCDY0DwCELmqB3g+BPgnhzgVAO5NeBq6n1pfjKLhq+PgBrEj6Oq8QFLE2A14Ad2LzPLXqpTLgOHkObMWpN+s0K6mY5S0oG0npDXBL0majSJVDr1OfUxeh7t/AqqS37TKdGvu+AIo49Rh4DzyWtBUVseroEdwak0NQAVeAPeCRpAexeS6p7CG2zkLUBeA88BG4K2m9bs8SheaURNJuMMaSDoYo3PYScC4ACPgradu2kq6pbZ1YU3rMtrwN2oPa8jM7FfYPEG4mI3/yR3cAAAAASUVORK5CYII='],
+};
+const thumbIcones = {};
+function thumbIcone(nome) {
+  if (thumbIcones[nome]) return thumbIcones[nome];
+  const [b16, b32] = THUMB_B64[nome];
+  const img = nativeImage.createFromBuffer(Buffer.from(b16, 'base64'));
+  img.addRepresentation({ scaleFactor: 2.0, buffer: Buffer.from(b32, 'base64') });
+  thumbIcones[nome] = img;
+  return img;
+}
+
+let thumbTocando = false;
+
+function atualizarThumbar() {
+  const w = janelaPrincipal;
+  const tl = LOG.child('thumbar');
+  if (process.platform !== 'win32') return;
+  if (!w || w.isDestroyed()) return;
+  const enviar = (cmd) => {
+    if (!w.isDestroyed()) w.webContents.send('player:cmd', cmd);
+  };
+  try {
+    const icPrev = thumbIcone('prev');
+    const icMid = thumbIcone(thumbTocando ? 'pause' : 'play');
+    const icNext = thumbIcone('next');
+    if (icPrev.isEmpty() || icMid.isEmpty() || icNext.isEmpty()) tl.warn('ícone vazio (PNG inválido)');
+    const ok = w.setThumbarButtons([
+      { tooltip: 'Anterior', icon: icPrev, click: () => enviar('prev') },
+      { tooltip: thumbTocando ? 'Pausar' : 'Tocar', icon: icMid, click: () => enviar('toggle') },
+      { tooltip: 'Próxima', icon: icNext, click: () => enviar('next') }
+    ]);
+    tl.info(`setThumbarButtons -> ${ok} (visível=${w.isVisible()}, tocando=${thumbTocando})`);
+  } catch (e) {
+    tl.warn('falhou: ' + e.message);
+  }
+}
+
+ipcMain.on('player:estado', (event, tocando) => {
+  thumbTocando = !!tocando;
+  atualizarThumbar();
+});
+
+function ligarThumbar(win) {
+  if (!win) return;
+  // o botão da barra de tarefas só existe depois que a janela é exibida: repete algumas vezes
+  const agendar = () => {
+    atualizarThumbar();
+    setTimeout(atualizarThumbar, 1000);
+    setTimeout(atualizarThumbar, 4000);
+  };
+  win.webContents.on('did-finish-load', agendar);
+  win.on('show', agendar);
+  win.on('restore', atualizarThumbar);
+}
 
 ipcMain.handle('win:miniLista', (event, aberto) => {
   const win = janelaPrincipal;
@@ -1709,6 +1771,7 @@ function createWindow() {
 
 
 app.whenReady().then(() => {
+  if (process.platform === 'win32') app.setAppUserModelId('com.local.deezerplayer');
   createSplash();
   splashSet(5, "Iniciando…");
 
@@ -1726,6 +1789,7 @@ app.whenReady().then(() => {
   splashSet(20, "Abrindo a janela…");
 
   janelaPrincipal = createWindow();
+  ligarThumbar(janelaPrincipal);
   criarTray();
 
   const organizer = createOrganizer({
@@ -1947,6 +2011,7 @@ app.whenReady().then(() => {
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
       janelaPrincipal = createWindow();
+      ligarThumbar(janelaPrincipal);
     }
   });
 

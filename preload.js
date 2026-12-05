@@ -39,6 +39,9 @@ contextBridge.exposeInMainWorld('api', {
   winEstadoMini: () => ipcRenderer.invoke('win:estadoMini'),
   winMiniLista: (aberto) => ipcRenderer.invoke('win:miniLista', !!aberto),
   onModoMini: (cb) => ipcRenderer.on('win:modoMini', (e, v) => cb(v)),
+  // ===== Miniatura da barra de tarefas (botões de mídia) =====
+  onPlayerCmd: (cb) => ipcRenderer.on('player:cmd', (e, c) => cb(c)),
+  playerEstado: (tocando) => ipcRenderer.send('player:estado', !!tocando),
 
   // ===== Servidor local (deezer-downloader) =====
   search: (type, query) => ipcRenderer.invoke('api:search', { type, query }),
