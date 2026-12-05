@@ -323,10 +323,10 @@ async function apiCall(route, body) {
       ...(body === undefined
         ? {}
         : {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body)
-          }),
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        }),
       signal: AbortSignal.timeout(API_TIMEOUT)
     });
     if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
@@ -1732,6 +1732,16 @@ app.whenReady().then(() => {
     apiCall,
     getBasePath,
     restartServer: () => servidor.restart(),
+    // playlist privada: a API pública exige login; aqui usa a sessão logada (gw)
+    playlistTracksFallback: async (id) => {
+      const d = await gwPlaylistTracks(id);
+      return (d.tracks || []).map((t) => ({
+        id: String(t.id),
+        title: t.title,
+        artist: { id: t.artistId, name: t.artist },
+        album: { id: t.albumId, title: t.album }
+      }));
+    },
     log: LOG.child('organizer')
   });
   organizerRef = organizer;

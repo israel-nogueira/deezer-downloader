@@ -32,6 +32,29 @@ const RUNTIME_RETRY_MS = 60000; // ms de cache do "não achei Python"
 // sem travar o start() por muito tempo (20 portas × 1.5s = 30s no pior caso).
 const PORT_CONNECT_TIMEOUT = 1500;
 
+// Código Python que roda antes do downloader: dá limite de espera (a biblioteca usa
+// timeout=None) e repete a chamada de rede quando a conexão cai ou não responde.
+const PY_BOOT = [
+  'import time',
+  'import requests',
+  'from requests.sessions import Session',
+  '_orig = Session.request',
+  'def _request(self, method, url, **kw):',
+  '    if kw.get("timeout") is None:',
+  '        kw["timeout"] = (10, 30)',
+  '    for n in range(1, 5):',
+  '        try:',
+  '            return _orig(self, method, url, **kw)',
+  '        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:',
+  '            if n == 4:',
+  '                raise',
+  '            print("net-retry %d/4 %s: %s" % (n, type(e).__name__, str(url)[:80]), flush=True)',
+  '            time.sleep(n * 2)',
+  'Session.request = _request',
+  'from deezer_downloader.cli.runner import main',
+  'main()'
+].join('\n');
+
 module.exports = ({ getBasePath, userDataDir, resourcesPath, keychain, log = console }) => {
   const serverDir = path.join(userDataDir, 'server');
   const iniPath = path.join(serverDir, 'deezer-downloader.ini');
@@ -252,7 +275,7 @@ command = ${iniValue(ytdlpCmd)}
     parando = false;
     lastError = null;
 
-    const args = [...rt.pre, '-c', 'from deezer_downloader.cli.runner import main; main()', '-c', iniPath];
+    const args = [...rt.pre, '-c', PY_BOOT, '-c', iniPath];
 
     // Remove ARL antigo do env herdado (evita surpresa em alguns shells Windows).
     const env = { ...process.env };
@@ -274,8 +297,19 @@ command = ${iniValue(ytdlpCmd)}
     });
 
     let saida = '';
+    let linhaParcial = '';
     const guardar = (buf) => {
-      saida = (saida + buf.toString('utf8')).slice(-4000).split(arl).join('***');
+      const texto = buf.toString('utf8').split(arl).join('***');
+      saida = (saida + texto).slice(-4000);
+
+      // grava no log as linhas de erro/traceback do servidor (para diagnosticar falhas de download)
+      const linhas = (linhaParcial + texto).split(/\r?\n/);
+      linhaParcial = linhas.pop();
+      for (const l of linhas) {
+        if (/net-retry|Traceback|Error|Exception|^\s+File "|^\s{4}\S|index out of range|timed out/i.test(l)) {
+          log.warn('server: ' + l.slice(0, 400));
+        }
+      }
     };
     child.stdout.on('data', guardar);
     child.stderr.on('data', guardar);

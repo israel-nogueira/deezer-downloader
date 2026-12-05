@@ -30,7 +30,7 @@
 		========================================================================== */
 	const offline = async () => ({ ok: false, error: "fora do Electron" });
 	const backend = window.api || {
-		win() {},
+		win() { },
 		search: offline,
 		download: offline,
 		playlist: offline,
@@ -39,10 +39,10 @@
 
 	// Erros não tratados do renderer vão para o arquivo de log
 	window.addEventListener("error", (e) => {
-		try { backend.log && backend.log("error", `${e.message} @ ${(e.filename || "").split("/").pop()}:${e.lineno}`, e.error && e.error.stack); } catch (x) {}
+		try { backend.log && backend.log("error", `${e.message} @ ${(e.filename || "").split("/").pop()}:${e.lineno}`, e.error && e.error.stack); } catch (x) { }
 	});
 	window.addEventListener("unhandledrejection", (e) => {
-		try { backend.log && backend.log("error", "promessa rejeitada: " + ((e.reason && e.reason.message) || e.reason), e.reason && e.reason.stack); } catch (x) {}
+		try { backend.log && backend.log("error", "promessa rejeitada: " + ((e.reason && e.reason.message) || e.reason), e.reason && e.reason.stack); } catch (x) { }
 	});
 
 	/* ==========================================================================
@@ -63,6 +63,16 @@
 			.replace(/&lt;/g, "<")
 			.replace(/&gt;/g, ">")
 			.replace(/&amp;/g, "&");
+
+	// Traduz erros crípticos do servidor Python para algo que o usuário entenda
+	const erroAmigavel = (exc, desc) => {
+		const e = dec(exc).replace(/^ERROR:\s*/, "");
+		if (/list index out of range/i.test(e) && /playlist|album/i.test(dec(desc)))
+			return "Nenhuma faixa disponível para baixar (indisponíveis no seu país ou lista vazia)";
+		if (/Read timed out|ConnectTimeout|Max retries exceeded/i.test(e))
+			return "Sem resposta do Deezer (timeout). Tente de novo.";
+		return e;
+	};
 
 	const grad = (n) =>
 		`linear-gradient(135deg,hsl(${(n * 47) % 360} 60% 45%),hsl(${(n * 47 + 50) % 360} 60% 18%))`;
@@ -217,10 +227,10 @@
 		} catch (e) { /* ... */ }
 	}
 
-const seloOffline =
-    '<span class="tag s-off" data-off-badge="1" role="button" tabindex="0" title="Já está no disco — clique para abrir">' +
-    '<svg class="i sm" style="vertical-align:-3px;margin-right:4px"><use href="#i-play"/></svg>' +
-    'Disponível</span>';
+	const seloOffline =
+		'<span class="tag s-off" data-off-badge="1" role="button" tabindex="0" title="Já está no disco — clique para abrir">' +
+		'<svg class="i sm" style="vertical-align:-3px;margin-right:4px"><use href="#i-play"/></svg>' +
+		'Disponível</span>';
 	const coverCache = new Map();
 
 	const capaRemotaPend = new Map();
@@ -282,11 +292,89 @@ const seloOffline =
 		try {
 			const url = await backend.libraryPath(id);
 			if (url) {
+				trocarFonteAtual(row, url);
 				row.dataset.preview = url;
 				row.dataset.offline = "1";
+				[fila, filaFixa].forEach((arr) => arr.forEach((x) => { if (x.rowRef === row) x.preview = url; }));
 				marcarTocando();
 			}
 		} catch (e) { /* mantém */ }
+	}
+
+	// Se a faixa já está tocando/pausada na DEMO, troca a fonte pelo arquivo local mantendo a posição
+	function trocarFonteAtual(row, url) {
+		if (!row || row !== curRow || !curItem || !url) return;
+		if (String(curItem.preview || "").startsWith("file:")) return;
+		const t = audio.currentTime;
+		const pausado = audio.paused;
+		curItem.preview = url;
+		tocandoAgora.preview = url;
+		audio.src = url;
+		audio.addEventListener("loadedmetadata", () => {
+			try { audio.currentTime = t; } catch (e) { /* ignora */ }
+			if (!pausado) audio.play().catch(() => { });
+		}, { once: true });
+	}
+
+	// Faixa tocando na DEMO e que acabou de ser baixada: passa a tocar o arquivo local (mesma posição)
+	async function trocarTocandoPorLocal(id) {
+		if (!id || !backend.libraryPath) return;
+		try {
+			const url = await backend.libraryPath(id);
+			if (!url) return;
+			const ehLocal = (x) => String((x && x.preview) || "").startsWith("file:");
+			const tocandoDemo = curItem && String(curItem.id) === String(id) && !ehLocal(curItem);
+			const t = audio.currentTime;
+			const pausado = audio.paused;
+			[fila, filaFixa].forEach((arr) => arr.forEach((x) => {
+				if (String(x.id) === String(id) && !ehLocal(x)) x.preview = url;
+			}));
+			if (!tocandoDemo) return;
+			curItem.preview = url;
+			tocandoAgora.preview = url;
+			audio.src = url;
+			audio.addEventListener("loadedmetadata", () => {
+				try { audio.currentTime = t; } catch (e) { /* ignora */ }
+				if (!pausado) audio.play().catch(() => { });
+			}, { once: true });
+		} catch (e) { /* mantém a demo */ }
+	}
+
+	// Clique no play da faixa atual enquanto ela ainda toca a DEMO: se já foi baixada, toca o arquivo local
+	document.addEventListener("click", (e) => {
+		const row = e.target.closest && e.target.closest("tr.row");
+		if (!row || !curRow || row !== curRow || !curItem || !row.dataset.id) return;
+		if (String(curItem.preview || "").startsWith("file:")) return;
+		if (!backend.libraryPath) return;
+		if (e.target.closest(".dl, .artist-link, .album-link, .fav-btn, .pl-add, a, input")) return;
+		const btn = e.target.closest("button");
+		if (btn && !btn.matches('[data-tip="Tocar"]')) return;
+		e.stopImmediatePropagation();
+		e.preventDefault();
+		const alternar = () => { audio.paused ? safePlay() : audio.pause(); };
+		backend.libraryPath(row.dataset.localId || row.dataset.id).then((url) => {
+			if (!url) { alternar(); return; }
+			row.dataset.preview = url;
+			row.dataset.offline = "1";
+			[fila, filaFixa].forEach((arr) => arr.forEach((x) => { if (x.rowRef === row || String(x.id) === String(row.dataset.id)) x.preview = url; }));
+			curItem.preview = url;
+			tocandoAgora.preview = url;
+			audio.src = url;
+			tocarQuandoPronto();
+			marcarTocando();
+		}).catch(alternar);
+	}, true);
+
+	// Faixas que acabaram de baixar: troca a DEMO pelo arquivo local nas linhas já renderizadas
+	function trocarDemoPorLocal() {
+		if (curItem && curItem.id && offIds.has(String(curItem.id))) trocarTocandoPorLocal(curItem.id);
+		document.querySelectorAll("tr.row[data-id]").forEach((row) => {
+			if (row.dataset.localId) return;
+			if (row.dataset.type && row.dataset.type !== "track") return;
+			if ((row.dataset.preview || "").startsWith("file:")) return;
+			if (!offIds.has(String(row.dataset.id))) return;
+			prepararLinhaOffline(row, row.dataset.id);
+		});
 	}
 
 	function formatarData(iso) {
@@ -310,7 +398,7 @@ const seloOffline =
 		let saved = [18, 82];
 		try {
 			saved = JSON.parse(localStorage.getItem("split-sizes")) || saved;
-		} catch (e) {}
+		} catch (e) { }
 
 		const split = Split(["#side", "#main"], {
 			sizes: saved,
@@ -321,7 +409,7 @@ const seloOffline =
 			onDragEnd: (s) => {
 				try {
 					localStorage.setItem("split-sizes", JSON.stringify(s));
-				} catch (e) {}
+				} catch (e) { }
 			},
 		});
 
@@ -331,7 +419,7 @@ const seloOffline =
 				split.setSizes([18, 82]);
 				try {
 					localStorage.removeItem("split-sizes");
-				} catch (e) {}
+				} catch (e) { }
 			});
 		}
 	}
@@ -339,95 +427,95 @@ const seloOffline =
 	/* ==========================================================================
 		04. NAVEGAÇÃO ENTRE VIEWS
 		========================================================================== */
-		const views = document.querySelectorAll(".view");
-		function showView(name) {
-			views.forEach((v) => v.classList.toggle('on', v.id === 'v-' + name));
-			document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('on', a.dataset.view === name));
-			const main = document.getElementById('main');
-			if (main) main.scrollTop = 0;
-			if (name === 'favs') renderFavs();
-			if (name === 'settings') verificarContaNaTela();
-			if (name === 'explore') carregarExplorar(); // <-- ADICIONE
-			if (name === 'favs' || name === 'playlists' || name === 'albums') onAbrirAbas(name);
-			marcarTocando();
-		}
+	const views = document.querySelectorAll(".view");
+	function showView(name) {
+		views.forEach((v) => v.classList.toggle('on', v.id === 'v-' + name));
+		document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('on', a.dataset.view === name));
+		const main = document.getElementById('main');
+		if (main) main.scrollTop = 0;
+		if (name === 'favs') renderFavs();
+		if (name === 'settings') verificarContaNaTela();
+		if (name === 'explore') carregarExplorar(); // <-- ADICIONE
+		if (name === 'favs' || name === 'playlists' || name === 'albums') onAbrirAbas(name);
+		marcarTocando();
+	}
 	document
 		.querySelectorAll("[data-view]")
 		.forEach((el) => el.addEventListener("click", () => showView(el.dataset.view)));
 
 
-		/* ===== Filtro global "mostrar apenas offline" ===== */
-		let soOffline = false;
-		try { soOffline = localStorage.getItem("so-offline") === "1"; } catch (e) {}
+	/* ===== Filtro global "mostrar apenas offline" ===== */
+	let soOffline = false;
+	try { soOffline = localStorage.getItem("so-offline") === "1"; } catch (e) { }
 
-		const linhaOffline = (row) =>
-			row && (row.dataset.off === "1" || row.dataset.offline === "1");
+	const linhaOffline = (row) =>
+		row && (row.dataset.off === "1" || row.dataset.offline === "1");
 
-		function aplicarFiltroOfflineTabela(tbody) {
-			if (!tbody) return;
-			let n = 0;
-			[...tbody.querySelectorAll("tr.row")].forEach((row) => {
-				const mostrar = !soOffline || linhaOffline(row);
-				row.style.display = mostrar ? "" : "none";
-				if (mostrar) {
-					const td = row.cells[1];
-					if (td) td.textContent = ++n;
-				}
-			});
-		}
-
-		function aplicarFiltroOffline() {
-			document.querySelectorAll(".chk-offline").forEach((c) => (c.checked = soOffline));
-
-			// Tabelas sem paginação: esconde linhas online e renumera
-			["t-album", "t-favs"].forEach((id) =>
-				aplicarFiltroOfflineTabela(document.getElementById(id))
-			);
-
-
-			// Cards (álbum/artista/playlist local): esconde os que não têm offline
-			document.querySelectorAll(".card[data-off]").forEach((card) => {
-				const mostrar = !soOffline || card.dataset.off === "1";
-				card.style.display = mostrar ? "" : "none";
-			});
-
-			// Aviso quando um grid fica vazio por causa do filtro
-			document.querySelectorAll(".grid").forEach((grid) => {
-				const cards = [...grid.querySelectorAll(":scope > .card")];
-				if (!cards.length) return;
-				const visiveis = cards.filter((c) => c.style.display !== "none");
-				let aviso = grid.querySelector(".filtro-vazio");
-				if (!visiveis.length) {
-					if (!aviso) {
-						aviso = document.createElement("small");
-						aviso.className = "filtro-vazio";
-						aviso.style.color = "var(--mut)";
-						aviso.style.padding = "8px 0";
-						aviso.textContent = "Nenhum item offline neste filtro.";
-						grid.appendChild(aviso);
-					}
-				} else if (aviso) {
-					aviso.remove();
-				}
-			});
-
-			// Aba Músicas do artista (paginação própria): re-render
-			if (curArtist) renderMusicasOffline();
-		}
-
-		// NOVO
-		document.addEventListener("change", (e) => {
-			if (!e.target.classList.contains("chk-offline")) return;
-			soOffline = e.target.checked;
-			try { localStorage.setItem("so-offline", soOffline ? "1" : "0"); } catch (e) {}
-			arMusicas.pagina = 0;
-			arAlbuns.pagina = 0;
-			albumPag.pagina = 0;
-			aplicarFiltroOffline();
-			renderAlbunsArtista();
-			renderAlbumTracks();
-			applySearchFilter();
+	function aplicarFiltroOfflineTabela(tbody) {
+		if (!tbody) return;
+		let n = 0;
+		[...tbody.querySelectorAll("tr.row")].forEach((row) => {
+			const mostrar = !soOffline || linhaOffline(row);
+			row.style.display = mostrar ? "" : "none";
+			if (mostrar) {
+				const td = row.cells[1];
+				if (td) td.textContent = ++n;
+			}
 		});
+	}
+
+	function aplicarFiltroOffline() {
+		document.querySelectorAll(".chk-offline").forEach((c) => (c.checked = soOffline));
+
+		// Tabelas sem paginação: esconde linhas online e renumera
+		["t-album", "t-favs"].forEach((id) =>
+			aplicarFiltroOfflineTabela(document.getElementById(id))
+		);
+
+
+		// Cards (álbum/artista/playlist local): esconde os que não têm offline
+		document.querySelectorAll(".card[data-off]").forEach((card) => {
+			const mostrar = !soOffline || card.dataset.off === "1";
+			card.style.display = mostrar ? "" : "none";
+		});
+
+		// Aviso quando um grid fica vazio por causa do filtro
+		document.querySelectorAll(".grid").forEach((grid) => {
+			const cards = [...grid.querySelectorAll(":scope > .card")];
+			if (!cards.length) return;
+			const visiveis = cards.filter((c) => c.style.display !== "none");
+			let aviso = grid.querySelector(".filtro-vazio");
+			if (!visiveis.length) {
+				if (!aviso) {
+					aviso = document.createElement("small");
+					aviso.className = "filtro-vazio";
+					aviso.style.color = "var(--mut)";
+					aviso.style.padding = "8px 0";
+					aviso.textContent = "Nenhum item offline neste filtro.";
+					grid.appendChild(aviso);
+				}
+			} else if (aviso) {
+				aviso.remove();
+			}
+		});
+
+		// Aba Músicas do artista (paginação própria): re-render
+		if (curArtist) renderMusicasOffline();
+	}
+
+	// NOVO
+	document.addEventListener("change", (e) => {
+		if (!e.target.classList.contains("chk-offline")) return;
+		soOffline = e.target.checked;
+		try { localStorage.setItem("so-offline", soOffline ? "1" : "0"); } catch (e) { }
+		arMusicas.pagina = 0;
+		arAlbuns.pagina = 0;
+		albumPag.pagina = 0;
+		aplicarFiltroOffline();
+		renderAlbunsArtista();
+		renderAlbumTracks();
+		applySearchFilter();
+	});
 
 
 	/* ==========================================================================
@@ -521,272 +609,272 @@ const seloOffline =
 			</div></td>
 			</tr>`;
 	}
-	
-
-// index.js — adicione dentro da IIFE, de preferência perto da seção 04 (Navegação)
 
 
-		/* ==========================================================================
-		EXPLORAR
-		========================================================================== */
-		const EX_POR_PAGINA = 20;   // itens por página dos grids do Deezer
-		const EX_TUDO_POR_PAGINA = 12; // gêneros por página (paginado no cliente)
+	// index.js — adicione dentro da IIFE, de preferência perto da seção 04 (Navegação)
 
-		const exState = {
-			genero: '',
-			carregando: false,
-			generos: [],          // cache dos gêneros (para paginar "Explorar tudo")
-			index: {
-				hits: 0,
-				albunsSemana: 0,
-				lancamentos: 0,
-				destaques: 0,
-				tudo: 0,
-			},
-		};
 
-		// Atualiza o estado visual do pager de uma seção.
-		function exPagerAtualizar(secao, { pagina, temProxima }) {
-			const info = document.getElementById(`ex-pager-${secao}-info`);
-			const btns = document.querySelectorAll(`[data-pager="${secao}"]`);
-			if (info) info.textContent = `${pagina + 1}`;
-			btns.forEach((b) => {
-				if (b.dataset.dir === '-1') b.disabled = pagina === 0;
-				else b.disabled = !temProxima;
-			});
-		}
+	/* ==========================================================================
+	EXPLORAR
+	========================================================================== */
+	const EX_POR_PAGINA = 20;   // itens por página dos grids do Deezer
+	const EX_TUDO_POR_PAGINA = 12; // gêneros por página (paginado no cliente)
 
-		// Renderiza um grid de cards de álbum a partir de uma lista do Deezer.
-		function exRenderCards(gridEl, lista, idPrefix) {
-			if (!gridEl) return;
-			gridEl.innerHTML = (lista || [])
-				.map((a, i) => {
-					const albumId = a.id || (a.album && a.album.id) || '';
-					const title = a.title || a.name || (a.album && a.album.title) || '';
-					const artist = (a.artist && a.artist.name) || (a.user && a.user.name) || '';
-					const cover = a.cover_medium || a.cover || a.picture_medium || (a.album && a.album.cover_medium) || '';
-					const card = cardHTML({
-						title: esc(title),
-						sub: esc(artist),
-						cover: esc(cover),
-						type: 'album',
-						seed: exState.index[idPrefix] + i + 1,
-					});
-					// injeta os atributos que o handler de clique usa
-					if (!albumId) return card;
-					return card.replace(
-						'<div class="card ',
-						`<div class="card" data-album-id="${esc(albumId)}" data-title="${esc(title)}" data-cover="${esc(cover)}" data-cover-tipo="album" data-cover-id="${esc(albumId)}" `
-					);
-				})
-				.join('');
-		}
-		async function carregarExplorar() {
-			if (exState.carregando) return;
-			exState.carregando = true;
+	const exState = {
+		genero: '',
+		carregando: false,
+		generos: [],          // cache dos gêneros (para paginar "Explorar tudo")
+		index: {
+			hits: 0,
+			albunsSemana: 0,
+			lancamentos: 0,
+			destaques: 0,
+			tudo: 0,
+		},
+	};
 
-			const selectGenero = document.getElementById('ex-genero');
-			const gridHits = document.getElementById('ex-hits');
-			const gridAlbunsSemana = document.getElementById('ex-albuns-semana');
-			const gridLancamentos = document.getElementById('ex-lancamentos');
-			const gridDestaques = document.getElementById('ex-destaques');
-			const gridTudo = document.getElementById('ex-tudo');
+	// Atualiza o estado visual do pager de uma seção.
+	function exPagerAtualizar(secao, { pagina, temProxima }) {
+		const info = document.getElementById(`ex-pager-${secao}-info`);
+		const btns = document.querySelectorAll(`[data-pager="${secao}"]`);
+		if (info) info.textContent = `${pagina + 1}`;
+		btns.forEach((b) => {
+			if (b.dataset.dir === '-1') b.disabled = pagina === 0;
+			else b.disabled = !temProxima;
+		});
+	}
 
-			// Placeholders de carregamento
-			[gridHits, gridAlbunsSemana, gridLancamentos, gridDestaques, gridTudo].forEach((g) => {
-				if (g) g.innerHTML = '<small style="color:var(--mut)">Carregando...</small>';
-			});
+	// Renderiza um grid de cards de álbum a partir de uma lista do Deezer.
+	function exRenderCards(gridEl, lista, idPrefix) {
+		if (!gridEl) return;
+		gridEl.innerHTML = (lista || [])
+			.map((a, i) => {
+				const albumId = a.id || (a.album && a.album.id) || '';
+				const title = a.title || a.name || (a.album && a.album.title) || '';
+				const artist = (a.artist && a.artist.name) || (a.user && a.user.name) || '';
+				const cover = a.cover_medium || a.cover || a.picture_medium || (a.album && a.album.cover_medium) || '';
+				const card = cardHTML({
+					title: esc(title),
+					sub: esc(artist),
+					cover: esc(cover),
+					type: 'album',
+					seed: exState.index[idPrefix] + i + 1,
+				});
+				// injeta os atributos que o handler de clique usa
+				if (!albumId) return card;
+				return card.replace(
+					'<div class="card ',
+					`<div class="card" data-album-id="${esc(albumId)}" data-title="${esc(title)}" data-cover="${esc(cover)}" data-cover-tipo="album" data-cover-id="${esc(albumId)}" `
+				);
+			})
+			.join('');
+	}
+	async function carregarExplorar() {
+		if (exState.carregando) return;
+		exState.carregando = true;
 
-			try {
-				// 1) Gêneros (só carrega uma vez; serve para o select e para "Explorar tudo")
-				if (!exState.generos.length && backend.exploreGenres) {
-					const rg = await backend.exploreGenres();
-					if (rg.ok && rg.data && rg.data.data) {
-						exState.generos = rg.data.data;
-						if (selectGenero && selectGenero.options.length <= 1) {
-							exState.generos.forEach((g) => {
-								const opt = document.createElement('option');
-								opt.value = g.id;
-								opt.textContent = g.name;
-								selectGenero.appendChild(opt);
-							});
-						}
-					}
-				}
+		const selectGenero = document.getElementById('ex-genero');
+		const gridHits = document.getElementById('ex-hits');
+		const gridAlbunsSemana = document.getElementById('ex-albuns-semana');
+		const gridLancamentos = document.getElementById('ex-lancamentos');
+		const gridDestaques = document.getElementById('ex-destaques');
+		const gridTudo = document.getElementById('ex-tudo');
 
-				// 2) Hits de hoje (chart global ou por gênero) — paginado
-				if (backend.exploreChartTracks) {
-					const idx = exState.index.hits;
-					const r = await backend.exploreChartTracks({ genreId: exState.genero || 0, index: idx, limit: EX_POR_PAGINA });
-					const lista = r.ok && r.data && r.data.data ? r.data.data : [];
+		// Placeholders de carregamento
+		[gridHits, gridAlbunsSemana, gridLancamentos, gridDestaques, gridTudo].forEach((g) => {
+			if (g) g.innerHTML = '<small style="color:var(--mut)">Carregando...</small>';
+		});
 
-					if (gridHits) {
-						if (lista.length) {
-							gridHits.innerHTML = lista
-								.map((t, i) => {
-									const albumId = (t.album && t.album.id) || '';
-									const title = t.title || '';
-									const artist = (t.artist && t.artist.name) || '';
-									const cover = (t.album && (t.album.cover_medium || t.album.cover)) || '';
-									const card = cardHTML({
-										title: esc(title),
-										sub: esc(artist),
-										cover: esc(cover),
-										type: 'album',
-										seed: idx + i + 1,
-									});
-									if (!albumId) return card;
-									return card.replace(
-										'<div class="card ',
-										`<div class="card" data-album-id="${esc(albumId)}" data-title="${esc((t.album && t.album.title) || title)}" data-cover="${esc(cover)}" data-cover-tipo="album" data-cover-id="${esc(albumId)}" `
-									);
-								})
-								.join('');
-						} else {
-							gridHits.innerHTML = '<small style="color:var(--mut)">Nenhum hit disponível.</small>';
-						}
-					}
-
-					exPagerAtualizar('hits', {
-						pagina: Math.floor(idx / EX_POR_PAGINA),
-						temProxima: lista.length >= EX_POR_PAGINA,
-					});
-				}
-
-				// 3) Álbuns da semana (editorial selection) — paginado
-				if (backend.exploreSelection) {
-					const idx = exState.index.albunsSemana;
-					const r = await backend.exploreSelection({ id: 0, index: idx, limit: EX_POR_PAGINA });
-					const lista = r.ok && r.data && r.data.data ? r.data.data : [];
-					exRenderCards(gridAlbunsSemana, lista, 'albunsSemana');
-					if (!lista.length && gridAlbunsSemana) {
-						gridAlbunsSemana.innerHTML = '<small style="color:var(--mut)">Nenhum álbum da semana.</small>';
-					}
-					exPagerAtualizar('albunsSemana', {
-						pagina: Math.floor(idx / EX_POR_PAGINA),
-						temProxima: lista.length >= EX_POR_PAGINA,
-					});
-				}
-
-				// 4) Últimos lançamentos — paginado
-				if (backend.exploreReleases) {
-					const idx = exState.index.lancamentos;
-					const r = await backend.exploreReleases({ id: 0, index: idx, limit: EX_POR_PAGINA });
-					const lista = r.ok && r.data && r.data.data ? r.data.data : [];
-					exRenderCards(gridLancamentos, lista, 'lancamentos');
-					if (!lista.length && gridLancamentos) {
-						gridLancamentos.innerHTML = '<small style="color:var(--mut)">Nenhum lançamento disponível.</small>';
-					}
-					exPagerAtualizar('lancamentos', {
-						pagina: Math.floor(idx / EX_POR_PAGINA),
-						temProxima: lista.length >= EX_POR_PAGINA,
-					});
-				}
-
-				// 5) Destaques — paginado (chart global de álbuns)
-				if (backend.exploreChartAlbums) {
-					const idx = exState.index.destaques;
-					const r = await backend.exploreChartAlbums({ index: idx, limit: EX_POR_PAGINA });
-					const lista = r.ok && r.data && r.data.data ? r.data.data : [];
-					exRenderCards(gridDestaques, lista, 'destaques');
-					if (!lista.length && gridDestaques) {
-						gridDestaques.innerHTML = '<small style="color:var(--mut)">Nenhum destaque.</small>';
-					}
-					exPagerAtualizar('destaques', {
-						pagina: Math.floor(idx / EX_POR_PAGINA),
-						temProxima: lista.length >= EX_POR_PAGINA,
-					});
-				}
-
-				// 6) Explorar tudo (gêneros) — paginado no cliente
-				if (gridTudo) {
-					const total = exState.generos.length;
-					if (total) {
-						const inicio = exState.index.tudo;
-						const pagina = exState.generos.slice(inicio, inicio + EX_TUDO_POR_PAGINA);
-						gridTudo.innerHTML = pagina
-							.map((g, i) =>
-								cardHTML({
-									title: esc(g.name),
-									sub: '',
-									cover: '',
-									type: 'album',
-									seed: inicio + i + 1,
-								})
-							)
-							.join('');
-
-						[...gridTudo.querySelectorAll('.card')].forEach((card, i) => {
-							const g = pagina[i];
-							if (!g) return;
-							card.style.cursor = 'pointer';
-							card.addEventListener('click', () => {
-								if (selectGenero) selectGenero.value = g.id;
-								exState.genero = String(g.id);
-								exState.index.hits = 0; // Hits recomeça ao trocar gênero
-								carregarExplorar();
-							});
+		try {
+			// 1) Gêneros (só carrega uma vez; serve para o select e para "Explorar tudo")
+			if (!exState.generos.length && backend.exploreGenres) {
+				const rg = await backend.exploreGenres();
+				if (rg.ok && rg.data && rg.data.data) {
+					exState.generos = rg.data.data;
+					if (selectGenero && selectGenero.options.length <= 1) {
+						exState.generos.forEach((g) => {
+							const opt = document.createElement('option');
+							opt.value = g.id;
+							opt.textContent = g.name;
+							selectGenero.appendChild(opt);
 						});
-
-						exPagerAtualizar('tudo', {
-							pagina: Math.floor(inicio / EX_TUDO_POR_PAGINA),
-							temProxima: inicio + EX_TUDO_POR_PAGINA < total,
-						});
-					} else {
-						gridTudo.innerHTML = '<small style="color:var(--mut)">Nenhum gênero disponível.</small>';
-						exPagerAtualizar('tudo', { pagina: 0, temProxima: false });
 					}
 				}
-
-				marcarTocando();
-			} finally {
-				exState.carregando = false;
 			}
+
+			// 2) Hits de hoje (chart global ou por gênero) — paginado
+			if (backend.exploreChartTracks) {
+				const idx = exState.index.hits;
+				const r = await backend.exploreChartTracks({ genreId: exState.genero || 0, index: idx, limit: EX_POR_PAGINA });
+				const lista = r.ok && r.data && r.data.data ? r.data.data : [];
+
+				if (gridHits) {
+					if (lista.length) {
+						gridHits.innerHTML = lista
+							.map((t, i) => {
+								const albumId = (t.album && t.album.id) || '';
+								const title = t.title || '';
+								const artist = (t.artist && t.artist.name) || '';
+								const cover = (t.album && (t.album.cover_medium || t.album.cover)) || '';
+								const card = cardHTML({
+									title: esc(title),
+									sub: esc(artist),
+									cover: esc(cover),
+									type: 'album',
+									seed: idx + i + 1,
+								});
+								if (!albumId) return card;
+								return card.replace(
+									'<div class="card ',
+									`<div class="card" data-album-id="${esc(albumId)}" data-title="${esc((t.album && t.album.title) || title)}" data-cover="${esc(cover)}" data-cover-tipo="album" data-cover-id="${esc(albumId)}" `
+								);
+							})
+							.join('');
+					} else {
+						gridHits.innerHTML = '<small style="color:var(--mut)">Nenhum hit disponível.</small>';
+					}
+				}
+
+				exPagerAtualizar('hits', {
+					pagina: Math.floor(idx / EX_POR_PAGINA),
+					temProxima: lista.length >= EX_POR_PAGINA,
+				});
+			}
+
+			// 3) Álbuns da semana (editorial selection) — paginado
+			if (backend.exploreSelection) {
+				const idx = exState.index.albunsSemana;
+				const r = await backend.exploreSelection({ id: 0, index: idx, limit: EX_POR_PAGINA });
+				const lista = r.ok && r.data && r.data.data ? r.data.data : [];
+				exRenderCards(gridAlbunsSemana, lista, 'albunsSemana');
+				if (!lista.length && gridAlbunsSemana) {
+					gridAlbunsSemana.innerHTML = '<small style="color:var(--mut)">Nenhum álbum da semana.</small>';
+				}
+				exPagerAtualizar('albunsSemana', {
+					pagina: Math.floor(idx / EX_POR_PAGINA),
+					temProxima: lista.length >= EX_POR_PAGINA,
+				});
+			}
+
+			// 4) Últimos lançamentos — paginado
+			if (backend.exploreReleases) {
+				const idx = exState.index.lancamentos;
+				const r = await backend.exploreReleases({ id: 0, index: idx, limit: EX_POR_PAGINA });
+				const lista = r.ok && r.data && r.data.data ? r.data.data : [];
+				exRenderCards(gridLancamentos, lista, 'lancamentos');
+				if (!lista.length && gridLancamentos) {
+					gridLancamentos.innerHTML = '<small style="color:var(--mut)">Nenhum lançamento disponível.</small>';
+				}
+				exPagerAtualizar('lancamentos', {
+					pagina: Math.floor(idx / EX_POR_PAGINA),
+					temProxima: lista.length >= EX_POR_PAGINA,
+				});
+			}
+
+			// 5) Destaques — paginado (chart global de álbuns)
+			if (backend.exploreChartAlbums) {
+				const idx = exState.index.destaques;
+				const r = await backend.exploreChartAlbums({ index: idx, limit: EX_POR_PAGINA });
+				const lista = r.ok && r.data && r.data.data ? r.data.data : [];
+				exRenderCards(gridDestaques, lista, 'destaques');
+				if (!lista.length && gridDestaques) {
+					gridDestaques.innerHTML = '<small style="color:var(--mut)">Nenhum destaque.</small>';
+				}
+				exPagerAtualizar('destaques', {
+					pagina: Math.floor(idx / EX_POR_PAGINA),
+					temProxima: lista.length >= EX_POR_PAGINA,
+				});
+			}
+
+			// 6) Explorar tudo (gêneros) — paginado no cliente
+			if (gridTudo) {
+				const total = exState.generos.length;
+				if (total) {
+					const inicio = exState.index.tudo;
+					const pagina = exState.generos.slice(inicio, inicio + EX_TUDO_POR_PAGINA);
+					gridTudo.innerHTML = pagina
+						.map((g, i) =>
+							cardHTML({
+								title: esc(g.name),
+								sub: '',
+								cover: '',
+								type: 'album',
+								seed: inicio + i + 1,
+							})
+						)
+						.join('');
+
+					[...gridTudo.querySelectorAll('.card')].forEach((card, i) => {
+						const g = pagina[i];
+						if (!g) return;
+						card.style.cursor = 'pointer';
+						card.addEventListener('click', () => {
+							if (selectGenero) selectGenero.value = g.id;
+							exState.genero = String(g.id);
+							exState.index.hits = 0; // Hits recomeça ao trocar gênero
+							carregarExplorar();
+						});
+					});
+
+					exPagerAtualizar('tudo', {
+						pagina: Math.floor(inicio / EX_TUDO_POR_PAGINA),
+						temProxima: inicio + EX_TUDO_POR_PAGINA < total,
+					});
+				} else {
+					gridTudo.innerHTML = '<small style="color:var(--mut)">Nenhum gênero disponível.</small>';
+					exPagerAtualizar('tudo', { pagina: 0, temProxima: false });
+				}
+			}
+
+			marcarTocando();
+		} finally {
+			exState.carregando = false;
 		}
+	}
 
-		// Listener do seletor de gênero (reseta o índice do Hits)
-		document.getElementById('ex-genero')?.addEventListener('change', (e) => {
-			exState.genero = e.target.value;
-			exState.index.hits = 0;
-			carregarExplorar();
+	// Listener do seletor de gênero (reseta o índice do Hits)
+	document.getElementById('ex-genero')?.addEventListener('change', (e) => {
+		exState.genero = e.target.value;
+		exState.index.hits = 0;
+		carregarExplorar();
+	});
+
+	// Listener do botão atualizar (reseta todos os índices)
+	document.getElementById('ex-refresh')?.addEventListener('click', () => {
+		exState.index = { hits: 0, albunsSemana: 0, lancamentos: 0, destaques: 0, tudo: 0 };
+		carregarExplorar();
+	});
+
+	// Listeners dos pagers (um único delegate no documento, escopo #v-explore)
+	document.addEventListener('click', (e) => {
+		const btn = e.target.closest('#v-explore [data-pager]');
+		if (!btn) return;
+		const secao = btn.dataset.pager;
+		const dir = Number(btn.dataset.dir) || 0;
+		if (!secao || !dir) return;
+
+		const passo = secao === 'tudo' ? EX_TUDO_POR_PAGINA : EX_POR_PAGINA;
+		const atual = exState.index[secao] || 0;
+		const proximo = atual + dir * passo;
+		if (proximo < 0) return;
+		exState.index[secao] = proximo;
+		carregarExplorar();
+	});
+
+	// Abre o álbum ao clicar num card do Explorar
+	document.addEventListener('click', (e) => {
+		const card = e.target.closest('#v-explore .card[data-album-id]');
+		if (!card) return;
+		if (e.target.closest('.play')) return;
+		openAlbumData({
+			id: card.dataset.albumId,
+			title: card.dataset.title || '',
+			artist: card.querySelector('small')?.textContent || '',
+			cover: card.dataset.cover || '',
+			origem: 'explore',
+			origemView: 'explore',
 		});
-
-		// Listener do botão atualizar (reseta todos os índices)
-		document.getElementById('ex-refresh')?.addEventListener('click', () => {
-			exState.index = { hits: 0, albunsSemana: 0, lancamentos: 0, destaques: 0, tudo: 0 };
-			carregarExplorar();
-		});
-
-		// Listeners dos pagers (um único delegate no documento, escopo #v-explore)
-		document.addEventListener('click', (e) => {
-			const btn = e.target.closest('#v-explore [data-pager]');
-			if (!btn) return;
-			const secao = btn.dataset.pager;
-			const dir = Number(btn.dataset.dir) || 0;
-			if (!secao || !dir) return;
-
-			const passo = secao === 'tudo' ? EX_TUDO_POR_PAGINA : EX_POR_PAGINA;
-			const atual = exState.index[secao] || 0;
-			const proximo = atual + dir * passo;
-			if (proximo < 0) return;
-			exState.index[secao] = proximo;
-			carregarExplorar();
-		});
-
-		// Abre o álbum ao clicar num card do Explorar
-		document.addEventListener('click', (e) => {
-			const card = e.target.closest('#v-explore .card[data-album-id]');
-			if (!card) return;
-			if (e.target.closest('.play')) return;
-			openAlbumData({
-				id: card.dataset.albumId,
-				title: card.dataset.title || '',
-				artist: card.querySelector('small')?.textContent || '',
-				cover: card.dataset.cover || '',
-				origem: 'explore',
-				origemView: 'explore',
-			});
-		});
+	});
 
 
 
@@ -796,10 +884,10 @@ const seloOffline =
 
 
 
-		
-		// Dispara ao entrar na view (hook no showView)
-		// No seu showView(name), adicione:
-		// if (name === 'explore') carregarExplorar();
+
+	// Dispara ao entrar na view (hook no showView)
+	// No seu showView(name), adicione:
+	// if (name === 'explore') carregarExplorar();
 
 	/* ==========================================================================
 		06. BIBLIOTECA (menu lateral)
@@ -829,18 +917,18 @@ const seloOffline =
 			"g-lib-artists",
 			artistas.length
 				? artistas
-						.map((a, i) =>
-							cardHTML({
-								title: esc(a.name),
-								sub: contar(a.faixas),
-								type: "artist",
-								seed: i + 1,
-								coverTipo: "artist",
-								coverId: a.artistId,
-								temOffline: (a.faixas || 0) > 0,
-							})
-						)
-						.join("")
+					.map((a, i) =>
+						cardHTML({
+							title: esc(a.name),
+							sub: contar(a.faixas),
+							type: "artist",
+							seed: i + 1,
+							coverTipo: "artist",
+							coverId: a.artistId,
+							temOffline: (a.faixas || 0) > 0,
+						})
+					)
+					.join("")
 				: '<small style="color: var(--mut)">Nenhum artista na pasta ainda</small>'
 		);
 
@@ -848,22 +936,22 @@ const seloOffline =
 			"g-lib-albums",
 			albuns.length
 				? albuns
-						.map((a, i) =>
-							cardHTML({
-								title: esc(a.title),
-								sub: `${esc(a.artist)} • ${contar(a.faixas)}`,
-								type: "album",
-								seed: i + 1,
-								rel: a.rel,
-								coverTipo: "album",
-								coverId: a.albumId,
-								temOffline: (a.faixas || 0) > 0,
-							})
-						)
-						.join("")
+					.map((a, i) =>
+						cardHTML({
+							title: esc(a.title),
+							sub: `${esc(a.artist)} • ${contar(a.faixas)}`,
+							type: "album",
+							seed: i + 1,
+							rel: a.rel,
+							coverTipo: "album",
+							coverId: a.albumId,
+							temOffline: (a.faixas || 0) > 0,
+						})
+					)
+					.join("")
 				: '<small style="color: var(--mut)">Nenhum álbum na pasta ainda</small>'
 		);
-		try { atualizarAbas(); } catch (e) {}
+		try { atualizarAbas(); } catch (e) { }
 
 		let plsMeta = [];
 		try {
@@ -957,7 +1045,7 @@ const seloOffline =
 		if (contagem) {
 			contagem.textContent = `${lista.length} playlist${lista.length === 1 ? "" : "s"}`;
 		}
-		try { atualizarAbas(); } catch (e) {}
+		try { atualizarAbas(); } catch (e) { }
 
 		if (!lista.length) {
 			body.innerHTML = `<tr><td colspan="5" style="color:var(--mut);padding:18px 0">${playlistsState.todas.length ? "Nada casou com o filtro." : "Nenhuma playlist ainda. Clique em + Nova playlist."}</td></tr>`;
@@ -1226,7 +1314,7 @@ const seloOffline =
 					partesInfo.push(formatarData(r.data.release_date));
 					document.getElementById("lc-info").textContent = partesInfo.join("  ·  ");
 				}
-			}).catch(() => {});
+			}).catch(() => { });
 		}
 		document.getElementById("lc-info").textContent = partesInfo.join("  ·  ");
 
@@ -1235,7 +1323,7 @@ const seloOffline =
 		tbl.innerHTML = faixas.map((f) => linhaLocalHTML(f)).join("");
 		[...tbl.querySelectorAll(".t-cv .cv[data-cover-tipo]")].forEach((el) => aplicarCapa(el));
 
-		capasFaixasSemId(faixas, tbl).catch(() => {});
+		capasFaixasSemId(faixas, tbl).catch(() => { });
 
 		filtrarLinhas("lc-filtro", "lc-rows", "lc-contagem");
 
@@ -1342,7 +1430,7 @@ const seloOffline =
 
 	const safePlay = () => {
 		const p = audio.play();
-		if (p) p.catch(() => {});
+		if (p) p.catch(() => { });
 	};
 
 	// Extrai a URL de um background-image (aguenta ")" e espaços no caminho)
@@ -1390,7 +1478,7 @@ const seloOffline =
 		p.catch(() => {
 			const go = () => {
 				audio.removeEventListener("canplay", go);
-				if (audio.src === src && audio.paused) audio.play().catch(() => {});
+				if (audio.src === src && audio.paused) audio.play().catch(() => { });
 			};
 			audio.addEventListener("canplay", go);
 		});
@@ -1414,7 +1502,7 @@ const seloOffline =
 		if (item.id) {
 			const fid = String(item.id);
 			for (const [nome, ids] of offPlaylistsIds) {
-				if (ids.has(fid)) backend.playlistsTocar?.(nome).catch(() => {});
+				if (ids.has(fid)) backend.playlistsTocar?.(nome).catch(() => { });
 			}
 		}
 	};
@@ -1814,11 +1902,11 @@ const seloOffline =
 	let dlMeta = {};
 	try {
 		dlMeta = JSON.parse(localStorage.getItem("dlMeta") || "{}");
-	} catch (e) {}
+	} catch (e) { }
 	const saveMeta = () => {
 		try {
 			localStorage.setItem("dlMeta", JSON.stringify(dlMeta));
-		} catch (e) {}
+		} catch (e) { }
 	};
 
 	const dlHidden = new Set();
@@ -1856,7 +1944,7 @@ const seloOffline =
 		const pager = document.getElementById("dl-pager");
 		if (!todos.length) {
 			list.innerHTML = '<p style="color:var(--mut)">Nenhum download.</p>';
-			pagerRender(pager, 1, 0, () => {});
+			pagerRender(pager, 1, 0, () => { });
 			return;
 		}
 		const pages = Math.max(1, Math.ceil(todos.length / PG));
@@ -1883,7 +1971,7 @@ const seloOffline =
 							? `${files.length} arquivos`
 							: files[0] || "Concluído"
 						: status === "err"
-							? dec(t.exception).replace(/^ERROR:\s*/, "")
+							? erroAmigavel(t.exception, t.description)
 							: status === "run"
 								? max > 0
 									? `${cur}/${max}`
@@ -1909,14 +1997,59 @@ const seloOffline =
 	const ultimoEstado = new Map();
 	let offlineDebounceTimer = null;
 
-	function agendarAtualizarOffline() {
+	function agendarAtualizarOffline(atraso = 1500) {
 		if (offlineDebounceTimer) clearTimeout(offlineDebounceTimer);
 		offlineDebounceTimer = setTimeout(() => {
 			offlineDebounceTimer = null;
 			atualizarOffline()
-				.then(() => refreshSlots())
-				.catch(() => {});
-		}, 1500);
+				.then(async () => {
+					refreshSlots();
+					trocarDemoPorLocal();
+					// artista aberto: marca como offline as faixas que acabaram de chegar e usa o arquivo local no lugar da demo
+					if (curArtist && arMusicas && arMusicas.todas && arMusicas.todas.length) {
+						let mudou = false;
+						for (const x of arMusicas.todas) {
+							if (!x.id || !offIds.has(String(x.id))) continue;
+							if (x.offline && String(x.url || "").startsWith("file:")) continue;
+							try {
+								const url = backend.libraryPath ? await backend.libraryPath(x.id) : "";
+								if (url) x.url = url;
+							} catch (e) { /* mantém */ }
+							x.offline = true;
+							mudou = true;
+						}
+						if (mudou) renderMusicasOffline();
+					}
+				})
+				.catch(() => { });
+		}, atraso);
+	}
+
+	// O organizer indexa a faixa alguns segundos depois do download: insiste até ela aparecer na biblioteca
+	const aguardandoIndice = new Set();
+	let aguardandoTimer = null;
+	let aguardandoTentativas = 0;
+
+	function aguardarIndice(id) {
+		if (!id || !backend.libraryIds) return;
+		aguardandoIndice.add(String(id));
+		aguardandoTentativas = 0;
+		if (aguardandoTimer) return;
+		const tick = async () => {
+			aguardandoTimer = null;
+			aguardandoTentativas++;
+			try {
+				const ids = new Set(((await backend.libraryIds()) || []).map(String));
+				let achou = false;
+				for (const id of [...aguardandoIndice]) {
+					if (ids.has(id)) { aguardandoIndice.delete(id); achou = true; }
+				}
+				if (achou) agendarAtualizarOffline(300);
+			} catch (e) { /* tenta de novo */ }
+			if (aguardandoIndice.size && aguardandoTentativas < 45) aguardandoTimer = setTimeout(tick, 4000);
+			else aguardandoIndice.clear();
+		};
+		aguardandoTimer = setTimeout(tick, 3000);
 	}
 
 	async function pollQueue() {
@@ -1936,17 +2069,23 @@ const seloOffline =
 			lastTasks = res.data;
 
 			let algumDone = false;
+			let faixaDone = false;
 			for (const [key, taskId] of Object.entries(jobs)) {
 				const [tipo] = key.split(":");
-				if (tipo !== "album" && tipo !== "playlist") continue;
+				if (tipo !== "album" && tipo !== "playlist" && tipo !== "track") continue;
 				if (typeof taskId !== "string" || taskId === "pending" || taskId === "error") continue;
 				const st = jobStatus(key);
 				if (st === "done" && ultimoEstado.get(key) !== "done") {
-					algumDone = true;
+					if (tipo === "track") { faixaDone = true; aguardarIndice(key.split(":")[1]); }
+					else algumDone = true;
 				}
 				ultimoEstado.set(key, st);
 			}
 			if (algumDone) agendarAtualizarOffline();
+			if (faixaDone) {
+				agendarAtualizarOffline(6000);
+				setTimeout(() => agendarAtualizarOffline(1500), 9000);
+			}
 
 			refreshSlots();
 			marcarTocando();
@@ -2049,41 +2188,40 @@ const seloOffline =
 		indisp: '<span class="tag s-err" title="Retirada ou bloqueada no seu país">Indisponível</span>',
 	};
 
-		function renderAlbumTracks() {
-			const body = document.getElementById("t-album");
-			const info = document.getElementById("album-pag-info");
-			const prev = document.getElementById("album-pag-prev");
-			const next = document.getElementById("album-pag-next");
-			if (!body || !curAlbum) return;
+	function renderAlbumTracks() {
+		const body = document.getElementById("t-album");
+		const info = document.getElementById("album-pag-info");
+		const prev = document.getElementById("album-pag-prev");
+		const next = document.getElementById("album-pag-next");
+		if (!body || !curAlbum) return;
 
-			let lista = curAlbum.tracks || [];
-			if (soOffline) lista = lista.filter((t) => t.id && offIds.has(String(t.id)));
-			const fq = norm(document.getElementById("a-filtro")?.value || "");
-			if (fq) lista = lista.filter((t) => norm((t.title || "") + " " + ((t.artist && t.artist.name) || "")).includes(fq));
-			const ctAl = document.getElementById("a-contagem");
-			if (ctAl) ctAl.textContent = fq ? `${lista.length} de ${(curAlbum.tracks || []).length}` : `${(curAlbum.tracks || []).length}`;
+		let lista = curAlbum.tracks || [];
+		if (soOffline) lista = lista.filter((t) => t.id && offIds.has(String(t.id)));
+		const fq = norm(document.getElementById("a-filtro")?.value || "");
+		if (fq) lista = lista.filter((t) => norm((t.title || "") + " " + ((t.artist && t.artist.name) || "")).includes(fq));
+		const ctAl = document.getElementById("a-contagem");
+		if (ctAl) ctAl.textContent = fq ? `${lista.length} de ${(curAlbum.tracks || []).length}` : `${(curAlbum.tracks || []).length}`;
 
-			const { total, paginas, visiveis } = paginar(lista, albumPag);
+		const { total, paginas, visiveis } = paginar(lista, albumPag);
 
-			if (info) info.textContent = `${albumPag.pagina + 1} / ${paginas}`;
-			if (prev) prev.disabled = albumPag.pagina === 0;
-			if (next) next.disabled = albumPag.pagina >= paginas - 1;
+		if (info) info.textContent = `${albumPag.pagina + 1} / ${paginas}`;
+		if (prev) prev.disabled = albumPag.pagina === 0;
+		if (next) next.disabled = albumPag.pagina >= paginas - 1;
 
-			if (!visiveis.length) {
-				body.innerHTML = `<tr><td colspan="5" style="color:var(--mut);padding:18px 0">${
-				fq ? "Nada casou com o filtro." : (curAlbum.tracks || []).length ? "Nada offline nesta página." : "Nenhuma faixa."
+		if (!visiveis.length) {
+			body.innerHTML = `<tr><td colspan="5" style="color:var(--mut);padding:18px 0">${fq ? "Nada casou com o filtro." : (curAlbum.tracks || []).length ? "Nada offline nesta página." : "Nenhuma faixa."
 				}</td></tr>`;
-				return;
-			}
-
-			body.innerHTML = visiveis.map((t) => albumRowHTML(t, curAlbum)).join("");
-			[...body.querySelectorAll(".t-cv .cv[data-cover-tipo]")].forEach((el) => aplicarCapa(el));
+			return;
 		}
 
-		document.getElementById("a-filtro")?.addEventListener("input", () => {
-			albumPag.pagina = 0;
-			renderAlbumTracks();
-		});
+		body.innerHTML = visiveis.map((t) => albumRowHTML(t, curAlbum)).join("");
+		[...body.querySelectorAll(".t-cv .cv[data-cover-tipo]")].forEach((el) => aplicarCapa(el));
+	}
+
+	document.getElementById("a-filtro")?.addEventListener("input", () => {
+		albumPag.pagina = 0;
+		renderAlbumTracks();
+	});
 
 
 	function albumRowHTML(t, a) {
@@ -2445,7 +2583,7 @@ const seloOffline =
 			return st === "queue" || st === "run" ? st : null;
 		})();
 
-		document.querySelectorAll( "#t-results tr.row, #t-artist-top tr.row, #t-album tr.row, #ex-tracks tr.row, #t-online-pl tr.row").forEach((row) => {
+		document.querySelectorAll("#t-results tr.row, #t-artist-top tr.row, #t-album tr.row, #ex-tracks tr.row, #t-online-pl tr.row").forEach((row) => {
 			const acts = row.querySelector(".acts");
 			if (!acts) return;
 			let slot = acts.querySelector(".dl-slot");
@@ -2521,10 +2659,10 @@ const seloOffline =
 		}
 		marcarTocando();
 	});
-["t-results", "t-artist-top", "t-album", "lc-rows", "ar-albums", "t-favs", "ex-tracks"].forEach((id) => {
-	const el = document.getElementById(id);
-	if (el) offlineObserver.observe(el, { childList: true });
-});
+	["t-results", "t-artist-top", "t-album", "lc-rows", "ar-albums", "t-favs", "ex-tracks"].forEach((id) => {
+		const el = document.getElementById(id);
+		if (el) offlineObserver.observe(el, { childList: true });
+	});
 
 	async function startPlaylist(row) {
 		if (!(await garantirSessao())) return false;
@@ -2717,24 +2855,24 @@ const seloOffline =
 
 	// helper de paginação reutilizável
 	function paginar(lista, estado) {
-	const total = lista.length;
-	const paginas = Math.max(1, Math.ceil(total / estado.porPagina));
-	if (estado.pagina >= paginas) estado.pagina = paginas - 1;
-	if (estado.pagina < 0) estado.pagina = 0;
-	const ini = estado.pagina * estado.porPagina;
-	return {
-		total,
-		paginas,
-		ini,
-		visiveis: lista.slice(ini, ini + estado.porPagina),
-	};
+		const total = lista.length;
+		const paginas = Math.max(1, Math.ceil(total / estado.porPagina));
+		if (estado.pagina >= paginas) estado.pagina = paginas - 1;
+		if (estado.pagina < 0) estado.pagina = 0;
+		const ini = estado.pagina * estado.porPagina;
+		return {
+			total,
+			paginas,
+			ini,
+			visiveis: lista.slice(ini, ini + estado.porPagina),
+		};
 	}
 
 	// NOVO — ✓ verde no nome quando offline
 	function checkOff(off) {
-	return off
-		? `<svg class="i sm" style="color:#1db954;vertical-align:-3px;margin-right:4px" title="Já está no disco"><use href="#i-check"/></svg>`
-		: "";
+		return off
+			? `<svg class="i sm" style="color:#1db954;vertical-align:-3px;margin-right:4px" title="Já está no disco"><use href="#i-check"/></svg>`
+			: "";
 	}
 
 
@@ -2815,11 +2953,10 @@ const seloOffline =
 		next.disabled = arMusicas.pagina >= paginas - 1;
 
 		if (!visiveis.length) {
-			body.innerHTML = `<tr><td colspan="5" style="color:var(--mut);padding:18px 0">${
-				arMusicas.todas.length
+			body.innerHTML = `<tr><td colspan="5" style="color:var(--mut);padding:18px 0">${arMusicas.todas.length
 					? "Nada casou com o filtro."
 					: "Nenhuma faixa deste artista."
-			}</td></tr>`;
+				}</td></tr>`;
 			atualizarFilaArtista();
 			marcarTocando();
 			return;
@@ -2842,12 +2979,13 @@ const seloOffline =
 					? `<button class="ibtn pl-add" data-tip="Adicionar à playlist"><svg class="i sm"><use href="#i-plus"/></svg></button>`
 					: "";
 				const off = x.offline ? "1" : "0";
+				const acaoDl = !x.offline && x.id ? '<button class="dl"><svg class="i sm"><use href="#i-download"/></svg>Baixar</button>' : "";
 				return `<tr class="row" data-i="${n}" data-id="${esc(x.id || "")}" data-preview="${esc(x.url)}" data-off="${off}" data-offline="${off}">
 					${favCellHTML(x.id)}
 					<td>${n}</td>
-					<td><div class="t-cv"><div class="cv" style="${bg}"${cAttrs}></div><div><b>${checkOff(x.offline)}${esc(x.titulo)}</b>${albLink ? `<small>${albLink}</small>` : ""}</div></div></td>
+					<td><div class="t-cv"><div class="cv" style="${bg}"${cAttrs}></div><div><b>${checkOff(x.offline)}${esc(x.titulo)}</b><small>${albLink}</small></div></div></td>
 					<td>${x.dur > 0 ? fmtT(x.dur) : "--:--"}</td>
-					<td><div class="acts">${addPl}${x.offline && x.url ? cpBtn : ""}${x.url ? '<button class="ibtn" data-tip="Tocar"><svg class="i f"><use href="#i-play"/></svg></button>' : ""}</div></td>
+					<td><div class="acts">${addPl}${x.offline ? cpBtn : ""}${x.url || x.offline ? '<button class="ibtn" data-tip="Tocar"><svg class="i f"><use href="#i-play"/></svg></button>' : ""}${acaoDl}</div></td>
 					</tr>`;
 			})
 			.join("");
@@ -2879,19 +3017,18 @@ const seloOffline =
 		if (next) next.disabled = arAlbuns.pagina >= paginas - 1;
 
 		if (!visiveis.length) {
-			grid.innerHTML = `<small style="color:var(--mut)">${
-			fa ? "Nada casou com o filtro." : arAlbuns.todas.length ? "Nada offline nesta aba." : "Nenhum álbum disponível."
-			}</small>`;
+			grid.innerHTML = `<small style="color:var(--mut)">${fa ? "Nada casou com o filtro." : arAlbuns.todas.length ? "Nada offline nesta aba." : "Nenhum álbum disponível."
+				}</small>`;
 			return;
 		}
 
 		grid.innerHTML = visiveis
 			.map((a, i) => {
-			const cAttrs = a.id ? ` data-cover-tipo="album" data-cover-id="${esc(a.id)}"` : "";
-			const bg = a.cover ? "" : `style="background:${grad(ini + i + 1)}"`;
-			const img = a.cover ? `<img src="${esc(a.cover)}" alt="">` : "";
-			const check = checkOff(a.temOffline);
-			return `<div class="card" data-album-id="${esc(a.id)}" data-title="${esc(a.title)}" data-cover="${esc(a.cover || "")}" data-off="${a.temOffline ? "1" : "0"}">
+				const cAttrs = a.id ? ` data-cover-tipo="album" data-cover-id="${esc(a.id)}"` : "";
+				const bg = a.cover ? "" : `style="background:${grad(ini + i + 1)}"`;
+				const img = a.cover ? `<img src="${esc(a.cover)}" alt="">` : "";
+				const check = checkOff(a.temOffline);
+				return `<div class="card" data-album-id="${esc(a.id)}" data-title="${esc(a.title)}" data-cover="${esc(a.cover || "")}" data-off="${a.temOffline ? "1" : "0"}">
 				<div class="cv" ${bg}${cAttrs}>${img}</div>
 				<b>${check}${esc(a.title)}</b>
 				<small>${esc(a.artist || (curArtist ? curArtist.name : ""))}</small>
@@ -3052,6 +3189,28 @@ const seloOffline =
 				};
 			});
 
+			// junta as faixas do artista que estão no disco e não vieram no top da API
+			try {
+				const locais = (await backend.libraryArtist(token.name)) || [];
+				if (curArtist !== token) return;
+				const jaTem = new Set(todas.map((x) => x.id));
+				for (const f of locais) {
+					if (!f.id || jaTem.has(String(f.id))) continue;
+					const sep = f.nome.indexOf(" - ");
+					todas.push({
+						id: String(f.id),
+						titulo: sep > 0 ? f.nome.slice(sep + 3) : f.nome,
+						artista: token.name,
+						album: f.albumTitle || "",
+						albumId: f.albumId || "",
+						coverRemota: "",
+						dur: f.dur || -1,
+						url: f.url || "",
+						offline: true,
+					});
+				}
+			} catch (e) { /* segue só com o top */ }
+
 			albums = (alb || [])
 				.slice()
 				.sort((a, b) => (b.release_date || "").localeCompare(a.release_date || ""));
@@ -3079,7 +3238,7 @@ const seloOffline =
 		} else {
 			// 2b) Fallback offline
 			let faixas = [];
-			try { faixas = await backend.libraryArtist(token.name); } catch (e) {}
+			try { faixas = await backend.libraryArtist(token.name); } catch (e) { }
 			if (curArtist !== token) return;
 
 			todas = (faixas || [])
@@ -3119,7 +3278,7 @@ const seloOffline =
 
 		// 3) Playlists locais do artista (sempre)
 		let playlists = [];
-		try { playlists = (await backend.libraryArtistPlaylists(token.name)) || []; } catch (e) {}
+		try { playlists = (await backend.libraryArtistPlaylists(token.name)) || []; } catch (e) { }
 		if (curArtist !== token) return;
 
 		// 4) Aba Músicas
@@ -3181,22 +3340,22 @@ const seloOffline =
 		el.addEventListener("click", (e) => {
 			const link = e.target.closest(".artist-link");
 			if (link) {
-			link.dataset.origemView = viewDoLink(id); // "search", "album", "local", "favs", "explore"
-			openArtist(link);
+				link.dataset.origemView = viewDoLink(id); // "search", "album", "local", "favs", "explore"
+				openArtist(link);
 			}
 		});
 	});
 
 	const viewDoLink = (tabelaId) => {
-	const map = {
-		"t-results": "search",
-		"t-artist-top": "artist",
-		"t-album": "album",
-		"lc-rows": "local",
-		"t-favs": "favs",
-		"ex-tracks": "explore",   // <-- adicione
-	};
-	return map[tabelaId] || "search";
+		const map = {
+			"t-results": "search",
+			"t-artist-top": "artist",
+			"t-album": "album",
+			"lc-rows": "local",
+			"t-favs": "favs",
+			"ex-tracks": "explore",   // <-- adicione
+		};
+		return map[tabelaId] || "search";
 	};
 
 	["t-results", "t-artist-top", "t-album", "lc-rows", "t-favs", "ex-tracks"].forEach((id) => {
@@ -3266,7 +3425,7 @@ const seloOffline =
 		}
 		offFavs.clear();
 		ids.forEach((id) => offFavs.add(String(id)));
-		try { atualizarAbas(); } catch (e) {}
+		try { atualizarAbas(); } catch (e) { }
 
 		if (!ids.length) {
 			favsState.sig = "";
@@ -3276,7 +3435,7 @@ const seloOffline =
 				"Nenhuma faixa favorita ainda. Clique no ♥ em qualquer tabela para adicionar.",
 				8
 			);
-			pagerRender(document.getElementById("fv-pager"), 1, 0, () => {});
+			pagerRender(document.getElementById("fv-pager"), 1, 0, () => { });
 			marcarTocando();
 			return;
 		}
@@ -3301,7 +3460,7 @@ const seloOffline =
 
 		if (!faixas.length) {
 			tbl.innerHTML = linhaVazia("Não foi possível ler o arquivo de favoritos.", 8);
-			pagerRender(document.getElementById("fv-pager"), 1, 0, () => {});
+			pagerRender(document.getElementById("fv-pager"), 1, 0, () => { });
 			marcarTocando();
 			return;
 		}
@@ -3326,7 +3485,7 @@ const seloOffline =
 
 		if (!lista.length) {
 			tbl.innerHTML = linhaVazia("Nada casou com o filtro.", 8);
-			pagerRender(document.getElementById("fv-pager"), 1, 0, () => {});
+			pagerRender(document.getElementById("fv-pager"), 1, 0, () => { });
 			marcarTocando();
 			return;
 		}
@@ -3437,78 +3596,78 @@ const seloOffline =
 		e.stopPropagation();
 		toggleFav(b.dataset.favId, b);
 	});
-/* Badge "Disponível" — clique leva ao item (faixa/álbum/playlist) */
-document.addEventListener("click", (e) => {
-    const badge = e.target.closest(".tag.s-off");
-    if (!badge) return;
-    e.stopPropagation();
+	/* Badge "Disponível" — clique leva ao item (faixa/álbum/playlist) */
+	document.addEventListener("click", (e) => {
+		const badge = e.target.closest(".tag.s-off");
+		if (!badge) return;
+		e.stopPropagation();
 
-    const row = badge.closest("tr.row");
-    const card = badge.closest(".card");
+		const row = badge.closest("tr.row");
+		const card = badge.closest(".card");
 
-    // 1) Linha de tabela (busca, álbum, artista, favoritas, local)
-    if (row) {
-        const tipo = row.dataset.type || "track";
-        const id = row.dataset.id || "";
+		// 1) Linha de tabela (busca, álbum, artista, favoritas, local)
+		if (row) {
+			const tipo = row.dataset.type || "track";
+			const id = row.dataset.id || "";
 
-        if (tipo === "album") {
-            openAlbumData({
-                id,
-                title: row.querySelector(".t-cv b")?.textContent || "",
-                artist: row.querySelector(".t-cv small")?.textContent || "",
-                cover:
-                    (row.querySelector(".t-cv .cv")?.style.backgroundImage.match(/url\("?(.*?)"?\)/) || [])[1] || "",
-                origem: "search",
-            });
-            return;
-        }
-        if (tipo === "playlist") {
-            openPlaylist(row);
-            return;
-        }
+			if (tipo === "album") {
+				openAlbumData({
+					id,
+					title: row.querySelector(".t-cv b")?.textContent || "",
+					artist: row.querySelector(".t-cv small")?.textContent || "",
+					cover:
+						(row.querySelector(".t-cv .cv")?.style.backgroundImage.match(/url\("?(.*?)"?\)/) || [])[1] || "",
+					origem: "search",
+				});
+				return;
+			}
+			if (tipo === "playlist") {
+				openPlaylist(row);
+				return;
+			}
 
-        // Faixa: se está na biblioteca local, abre a view da pasta/álbum dela.
-        // Caso contrário, abre a página do álbum da faixa (se houver albumId).
-        if (row.closest("#t-album, #lc-rows, #t-favs, #t-artist-top")) {
-            // já estamos numa lista local — só toca
-            if (row.dataset.preview) playRow(row);
-            return;
-        }
-        if (curAlbum && row.closest("#t-album")) {
-            if (row.dataset.preview) playRow(row);
-            return;
-        }
-        if (row.dataset.preview) {
-            playRow(row);
-            return;
-        }
-        return;
-    }
+			// Faixa: se está na biblioteca local, abre a view da pasta/álbum dela.
+			// Caso contrário, abre a página do álbum da faixa (se houver albumId).
+			if (row.closest("#t-album, #lc-rows, #t-favs, #t-artist-top")) {
+				// já estamos numa lista local — só toca
+				if (row.dataset.preview) playRow(row);
+				return;
+			}
+			if (curAlbum && row.closest("#t-album")) {
+				if (row.dataset.preview) playRow(row);
+				return;
+			}
+			if (row.dataset.preview) {
+				playRow(row);
+				return;
+			}
+			return;
+		}
 
-    // 2) Card da biblioteca (álbum ou artista)
-    if (card) {
-        if (card.dataset.rel) {
-            const origem = card.closest("#g-lib-albums") ? "albums" : "playlists";
-            abrirLocal(card.dataset.rel, card.querySelector("b")?.textContent || "", origem);
-            return;
-        }
-        if (card.closest("#g-lib-artists")) {
-            gArtists?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-            card.click();
-            return;
-        }
-        if (card.dataset.albumId) {
-            openAlbumData({
-                id: card.dataset.albumId,
-                title: card.querySelector("b")?.textContent || "",
-                artist: card.querySelector("small")?.textContent || "",
-                cover: card.dataset.cover || "",
-                origem: "artist",
-                origemView: "artist",
-            });
-        }
-    }
-});
+		// 2) Card da biblioteca (álbum ou artista)
+		if (card) {
+			if (card.dataset.rel) {
+				const origem = card.closest("#g-lib-albums") ? "albums" : "playlists";
+				abrirLocal(card.dataset.rel, card.querySelector("b")?.textContent || "", origem);
+				return;
+			}
+			if (card.closest("#g-lib-artists")) {
+				gArtists?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+				card.click();
+				return;
+			}
+			if (card.dataset.albumId) {
+				openAlbumData({
+					id: card.dataset.albumId,
+					title: card.querySelector("b")?.textContent || "",
+					artist: card.querySelector("small")?.textContent || "",
+					cover: card.dataset.cover || "",
+					origem: "artist",
+					origemView: "artist",
+				});
+			}
+		}
+	});
 
 
 	/* ==========================================================================
@@ -3589,7 +3748,7 @@ document.addEventListener("click", (e) => {
 	// Toast de erro: fica na tela até fechar, com botão para copiar a mensagem completa
 	const mostrarErro = (msg) => {
 		const el = document.getElementById("toast");
-		try { backend.log && backend.log("error", String(msg || "erro desconhecido").slice(0, 2000)); } catch (e) {}
+		try { backend.log && backend.log("error", String(msg || "erro desconhecido").slice(0, 2000)); } catch (e) { }
 		if (!el) return;
 		const texto = String(msg || "erro desconhecido");
 		el.classList.add("erro");
@@ -3616,7 +3775,7 @@ document.addEventListener("click", (e) => {
 			ta.value = texto;
 			document.body.appendChild(ta);
 			ta.select();
-			try { document.execCommand("copy"); } catch (e2) {}
+			try { document.execCommand("copy"); } catch (e2) { }
 			ta.remove();
 		}
 		b.classList.add("copiado");
@@ -3955,7 +4114,7 @@ document.addEventListener("click", (e) => {
 		if (res.ok) {
 			loginMsg.style.color = "#1db954";
 			loginMsg.textContent = "Conectado! Servidor reiniciado ✅";
-			try { await backend.deezerSessao?.({ forcar: true }); } catch (e) {}
+			try { await backend.deezerSessao?.({ forcar: true }); } catch (e) { }
 		} else {
 			loginMsg.style.color = "#ff4d6d";
 			loginMsg.textContent = res.error;
@@ -4206,7 +4365,7 @@ document.addEventListener("click", (e) => {
 		if (r && r.ok) {
 			esconderBannerOffline();
 			document.getElementById("m-docker")?.classList.remove("on");
-			try { await backend.deezerSessao?.({ forcar: true }); } catch (e) {}
+			try { await backend.deezerSessao?.({ forcar: true }); } catch (e) { }
 			carregarBiblioteca();
 		}
 	});
@@ -4434,6 +4593,7 @@ document.addEventListener("click", (e) => {
 		try {
 			const url = await backend.libraryPath(row.dataset.localId || row.dataset.id);
 			if (!url) return;
+			trocarFonteAtual(row, url);
 			row.dataset.preview = url;
 			row.dataset.offline = "1";
 			[fila, filaFixa].forEach((arr) => arr.forEach((x) => { if (x.rowRef === row) x.preview = url; }));
@@ -4526,7 +4686,7 @@ document.addEventListener("click", (e) => {
 
 		if (!ids.length) {
 			body.innerHTML = linhaVazia(onFav.buscaSet ? "Nada casou com o filtro." : onFav.filtro ? "Todas as favoritas já foram baixadas." : "Nenhuma música favoritada.", 6);
-			pagerRender(pager, 1, 0, () => {});
+			pagerRender(pager, 1, 0, () => { });
 			return;
 		}
 
@@ -4599,7 +4759,7 @@ document.addEventListener("click", (e) => {
 			const l = (backend.favoritesList ? await backend.favoritesList() : []) || [];
 			offFavs.clear();
 			l.forEach((id) => offFavs.add(String(id)));
-		} catch (e) {}
+		} catch (e) { }
 
 		const ids = ri.data.ids.filter((id) => !offFavs.has(String(id)) && !offFavs.has(String(locais[String(id)] || "")) && !onFav.indisp.has(String(id)));
 		if (!ids.length) { mostrarToast("Todas as favoritas já estão em Mais queridas"); return; }
@@ -5098,9 +5258,9 @@ document.addEventListener("click", (e) => {
 		} catch (e) { /* segue */ }
 
 		// abre direto no Explorar e já carrega o conteúdo
-			try {
-				await carregarExplorar();
-			} catch (e) { /* segue */ }
+		try {
+			await carregarExplorar();
+		} catch (e) { /* segue */ }
 
 
 
@@ -5111,5 +5271,5 @@ document.addEventListener("click", (e) => {
 		.then((s) => {
 			if (s && s.modoMini) setModoMini(true);
 		})
-		.catch(() => {});
+		.catch(() => { });
 })();

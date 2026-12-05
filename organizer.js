@@ -37,7 +37,7 @@ const FAVS_FILE = 'mais-queridas.m3u8';
 const FAVS_REL = path.join('Playlists', FAVS_FILE);
 const FAVS_TITLE = 'mais-queridas';
 
-module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
+module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback, log = console }) => {
   // ==========================================================================
   // MUTEX
   // ==========================================================================
@@ -47,7 +47,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
   const comFila = (nome, fn) => {
     const anterior = filas.get(nome) || Promise.resolve();
     const proxima = anterior.then(fn, fn);
-    filas.set(nome, proxima.catch(() => {}));
+    filas.set(nome, proxima.catch(() => { }));
     return proxima;
   };
 
@@ -82,7 +82,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
     } catch (e) {
       try {
         if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
-      } catch (_) {}
+      } catch (_) { }
       throw e;
     }
   };
@@ -256,7 +256,8 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
     while ((m = re.exec(src))) {
       const raw = m[1] === undefined ? m[2] : m[1];
       out.push(
-        String(raw).replace(/\\(.)/g, (_, ch) => {
+        String(raw).replace(/\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|.)/g, (_, ch) => {
+          if (ch.length > 1) return String.fromCodePoint(parseInt(ch.slice(1), 16));
           if (ch === 'n') return '\n';
           if (ch === 'r') return '\r';
           if (ch === 't') return '\t';
@@ -273,9 +274,10 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
     if (track) return { kind: 'track', id: Number(track[1]) };
     const album = /album_id['"]?\s*:\s*(\d+)/.exec(s);
     if (album) return { kind: 'album', id: Number(album[1]) };
-    const pl = /playlist_url['"]?\s*:\s*['"]?([^'",}]+)['"]?/.exec(s);
+    // o servidor manda a URL em `playlist_id` (ou `playlist_url`, em versões antigas)
+    const pl = /playlist_(?:url|id)['"]?\s*:\s*['"]?([^'",}]+)['"]?/.exec(s);
     if (pl) {
-      const m = /playlist\/(\d+)/.exec(pl[1]);
+      const m = /playlist\/(\d+)/.exec(pl[1]) || /^\s*(\d+)\s*$/.exec(pl[1]);
       if (m) return { kind: 'playlist', id: Number(m[1]) };
     }
     return null;
@@ -304,10 +306,21 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
       .toLowerCase()
       .replace(/[^a-z0-9]/g, '');
 
+  // Tira sufixos finais entre ( ) ou [ ] do título: "Let It Go (Live)" -> "Let It Go".
+  // O arquivo do Deemix vem sem a versão, mas o título da API do Deezer vem com ela.
+  const tituloSemVersao = (t) => {
+    let atual = String(t ?? '').trim();
+    for (; ;) {
+      const sem = atual.replace(/\s*[([][^()[\]]*[)\]]\s*$/, '').trim();
+      if (!sem || sem === atual) return atual;
+      atual = sem;
+    }
+  };
+
   const chaveNome = (nome) => {
     const sep = nome.indexOf(' - ');
-    if (sep < 0) return norm(nome) + '|';
-    return norm(nome.slice(0, sep)) + '|' + norm(nome.slice(sep + 3));
+    if (sep < 0) return norm(tituloSemVersao(nome)) + '|';
+    return norm(nome.slice(0, sep)) + '|' + norm(tituloSemVersao(nome.slice(sep + 3)));
   };
 
   // ==========================================================================
@@ -316,7 +329,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
 
   const deezerGet = async (url) => {
     try {
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
       const json = await res.json();
       return json && json.error ? null : json;
     } catch (e) {
@@ -327,7 +340,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
   const albumTracks = (id) =>
     deezerGet(`https://api.deezer.com/album/${id}/tracks?limit=100`).then((json) => (json && json.data) || []);
 
-  const playlistTracks = async (id) => {
+  const playlistTracksPublica = async (id) => {
     const out = [];
     for (let index = 0; index < 5000; index += 100) {
       const json = await deezerGet(`https://api.deezer.com/playlist/${id}/tracks?limit=100&index=${index}`);
@@ -338,9 +351,37 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
     return out;
   };
 
+  // API pública primeiro; se falhar (ex.: playlist privada), usa a sessão logada
+  const playlistTracks = async (id) => {
+    const publica = await playlistTracksPublica(id);
+    if (publica) return publica;
+    if (typeof playlistTracksFallback !== 'function') return null;
+    try {
+      const lista = await playlistTracksFallback(id);
+      if (lista && lista.length) {
+        log.log(`organizer: playlist ${id} lida pela sessão logada (${lista.length} faixas)`);
+        return lista;
+      }
+    } catch (e) {
+      log.warn(`organizer: playlist ${id}: fallback falhou: ${e.message}`);
+    }
+    return null;
+  };
+
   // ==========================================================================
   // PASTAS DE TRABALHO
   // ==========================================================================
+
+  // cache curto para não repetir chamadas de API a cada ciclo de 5s
+  const cacheApi = new Map();
+  const comCache = async (chave, ttl, fn) => {
+    const c = cacheApi.get(chave);
+    if (c && Date.now() - c.t < ttl) return c.v;
+    const v = await fn();
+    if (v && (!Array.isArray(v) || v.length)) cacheApi.set(chave, { t: Date.now(), v });
+    return v;
+  };
+  const playlistTracksCache = (id) => comCache('pl:' + id, 90000, () => playlistTracks(id));
 
   const WORKSPACE_DIRS = ['songs', 'albums', 'playlists', 'youtube-dl', 'zips'];
 
@@ -468,11 +509,11 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
       } catch (e3) {
         try {
           fs.unlinkSync(tmp);
-        } catch (_) {}
+        } catch (_) { }
       }
       try {
         fs.unlinkSync(src);
-      } catch (_) {}
+      } catch (_) { }
       if (renomeou || fs.existsSync(dest)) {
         return path.relative(base, dest);
       }
@@ -521,8 +562,8 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
     const rel = moveToArtist(src, artist, id);
     if (!rel) return null;
 
-    if (info && info.album) garantirCapaAlbum(info.album.id).catch(() => {});
-    if (info && info.artist) garantirCapaArtista(info.artist.id, artist).catch(() => {});
+    if (info && info.album) garantirCapaAlbum(info.album.id).catch(() => { });
+    if (info && info.artist) garantirCapaArtista(info.artist.id, artist).catch(() => { });
 
     return {
       rel,
@@ -543,8 +584,8 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
     if (t && artist) {
       const rel = moveToArtist(src, artist, t.id);
       if (!rel) return null;
-      garantirCapaAlbum(albumId).catch(() => {});
-      if (t.artist && t.artist.id) garantirCapaArtista(t.artist.id, artist).catch(() => {});
+      garantirCapaAlbum(albumId).catch(() => { });
+      if (t.artist && t.artist.id) garantirCapaArtista(t.artist.id, artist).catch(() => { });
       return {
         rel,
         albumId: String(albumId),
@@ -562,34 +603,41 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
   // UMA PLAYLIST
   // ==========================================================================
 
-  const organizePlaylist = async (src, playlistId) => {
-    const tracks = await playlistTracks(playlistId);
-    if (!tracks) return { pending: true };
+  // arquivos já movidos faixa a faixa (durante o download), à espera do fim da tarefa
+  const jaMovidos = new Map();
+  const semMatch = new Set();
+  const chaveSrc = (p) => path.normalize(p).toLowerCase();
 
-    const porNome = new Map();
-    for (const t of tracks) {
-      const nome = `${t.artist && t.artist.name ? t.artist.name : ''} - ${t.title || ''}`;
-      const chave = chaveNome(nome);
-      if (!porNome.has(chave)) porNome.set(chave, []);
-      porNome.get(chave).push(t);
+  const albumRegistrado = new Set();
+
+  // registra o álbum da faixa (lista completa do álbum, como faz o app) p/ gerar o m3u8 do álbum
+  const registrarAlbumDaFaixa = async (t) => {
+    try {
+      if (!t || !t.album || !t.album.id) return;
+      const id = String(t.album.id);
+      if (albumRegistrado.has(id)) return;
+      const tracks = await comCache('al:' + id, 300000, () => albumTracks(id));
+      if (!tracks || !tracks.length) return;
+      const info = await comCache('alinfo:' + id, 300000, () => deezerGet(`https://api.deezer.com/album/${id}`));
+      const title = (info && info.title) || t.album.title || '';
+      const artist = (info && info.artist && info.artist.name) || (t.artist && t.artist.name) || '';
+      if (!title || !artist) return;
+      albumRegistrado.add(id);
+      await registrarAlbum({ id, title, artist, trackIds: tracks.map((x) => x.id) });
+    } catch (e) {
+      /* silencioso: o backfill do início cobre */
     }
+  };
 
-    const nomeArq = path.parse(src).name;
-    const chaveArq = chaveNome(nomeArq);
-    const lista = porNome.get(chaveArq);
-    if (!lista || !lista.length) {
-      log.warn(`organizer: playlist ${playlistId}: "${nomeArq}" não casou com nenhuma faixa`);
-      return { pending: true };
-    }
-
-    const t = lista.shift();
+  const moverFaixaPlaylist = (src, playlistId, t) => {
     const artist = (t.artist && t.artist.name) || 'Desconhecido';
     const rel = moveToArtist(src, artist, t.id);
-    if (!rel) return { pending: true };
+    if (!rel) return null;
 
-    if (t.album && t.album.id) garantirCapaAlbum(t.album.id).catch(() => {});
-    garantirCapaPlaylist(playlistId).catch(() => {});
-    if (t.artist && t.artist.id) garantirCapaArtista(t.artist.id, artist).catch(() => {});
+    if (t.album && t.album.id) garantirCapaAlbum(t.album.id).catch(() => { });
+    garantirCapaPlaylist(playlistId).catch(() => { });
+    if (t.artist && t.artist.id) garantirCapaArtista(t.artist.id, artist).catch(() => { });
+    registrarAlbumDaFaixa(t).catch(() => { });
 
     return {
       pending: false,
@@ -600,6 +648,34 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
         artistId: t.artist && t.artist.id ? String(t.artist.id) : ''
       }
     };
+  };
+
+  const organizePlaylist = async (src, playlistId) => {
+    const tracks = await playlistTracksCache(playlistId);
+    if (!tracks) return { pending: true };
+
+    const nomeArq = path.parse(src).name;
+    if (semMatch.has(chaveSrc(src))) return { pending: true };
+
+    const chaveArq = chaveNome(nomeArq);
+    let t = tracks.find((x) => chaveNome(`${x.artist && x.artist.name ? x.artist.name : ''} - ${x.title || ''}`) === chaveArq);
+
+    // fallback: busca por nome na API
+    if (!t) t = await buscarFaixaPorNome(nomeArq);
+
+    if (!t || !t.id) {
+      semMatch.add(chaveSrc(src));
+      log.warn(`organizer: playlist ${playlistId}: "${nomeArq}" não casou com nenhuma faixa (fica na pasta)`);
+      log.warn(
+        `organizer: DIAG chave arquivo=${chaveArq} | faixas=${tracks
+          .map((x) => `[${x.id}] ${(x.artist && x.artist.name) || ''} - ${x.title || ''}`)
+          .join(' ;; ')}`
+      );
+      return { pending: true };
+    }
+
+    const r = moverFaixaPlaylist(src, playlistId, t);
+    return r || { pending: true };
   };
 
   // ==========================================================================
@@ -645,7 +721,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
         }
 
         let playlistOrdem = null;
-        if (args.kind === 'playlist') playlistOrdem = await playlistTracks(args.id);
+        if (args.kind === 'playlist') playlistOrdem = await playlistTracksCache(args.id);
         if (args.kind === 'playlist' && !playlistOrdem) {
           log.log(`organizer: playlist ${args.id} aguardando a API voltar`);
           continue;
@@ -655,14 +731,25 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
         let pending = false;
         const idsPlaylist = [];
         const entriesNovas = [];
+        const usados = [];
 
         for (const rel of files) {
           const src = path.join(rootDir, rel);
           try {
-            if (!fs.existsSync(src)) continue;
+            if (!fs.existsSync(src)) {
+              const mv = jaMovidos.get(chaveSrc(src));
+              if (mv && args.kind !== 'track') {
+                entriesNovas.push({ id: mv.id, entry: mv.entry });
+                touched.push(path.dirname(src));
+                if (args.kind === 'playlist') idsPlaylist.push(mv.trackId);
+                usados.push(chaveSrc(src));
+              }
+              continue;
+            }
 
             let entry = null;
             let entryId = null;
+            let rawId = null;
 
             if (args.kind === 'track') {
               entry = await organizeTrack(src, args.id);
@@ -677,10 +764,11 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
               const r = await organizePlaylist(src, args.id);
               if (r.pending) {
                 pending = true;
-                break;
+                continue;
               }
               entry = r.entry;
               entryId = String(r.trackId);
+              rawId = r.trackId;
               idsPlaylist.push(r.trackId);
             }
 
@@ -692,6 +780,10 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
 
             entriesNovas.push({ id: entryId, entry });
             touched.push(path.dirname(src));
+            if (args.kind !== 'track') {
+              jaMovidos.set(chaveSrc(src), { id: entryId, entry, trackId: rawId });
+              usados.push(chaveSrc(src));
+            }
           } catch (e) {
             log.warn(`organizer: ${e.message}`);
             pending = true;
@@ -723,9 +815,150 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
             log.log(`organizer: playlist "${nomePlaylist}" registrada (${ordenados.length} faixas)`);
           }
 
+          usados.forEach((k) => jaMovidos.delete(k));
           log.log(`organizer: tarefa ${task.id} organizada (${files.length} arquivos)`);
         }
       }
+    } finally {
+      busy = false;
+    }
+  };
+
+  // ==========================================================================
+  // VIGIA DE DOWNLOADS: move cada faixa assim que ela termina de baixar
+  // ==========================================================================
+
+  const estavel = new Map();
+
+  const listarAudios = (dir, prof = 0) => {
+    const out = [];
+    let itens = [];
+    try {
+      itens = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (e) {
+      return out;
+    }
+    for (const it of itens) {
+      const p = path.join(dir, it.name);
+      if (it.isDirectory()) {
+        if (prof < 3) out.push(...listarAudios(p, prof + 1));
+      } else if (AUDIO.test(it.name)) {
+        out.push(p);
+      }
+    }
+    return out;
+  };
+
+  // pronto = mesmo tamanho/mtime em dois ciclos seguidos e sem mexer há 8s
+  const arquivoEstavel = (p) => {
+    try {
+      const st = fs.statSync(p);
+      const sig = `${st.size}:${st.mtimeMs}`;
+      const k = chaveSrc(p);
+      const ant = estavel.get(k);
+      estavel.set(k, sig);
+      return ant === sig && Date.now() - st.mtimeMs > 8000;
+    } catch (e) {
+      return false;
+    }
+  };
+
+  const registrarMovida = async (src, id, entry, trackId) => {
+    jaMovidos.set(chaveSrc(src), { id: String(id), entry, trackId });
+    estavel.delete(chaveSrc(src));
+    await withIndex(() => {
+      const idx = readIndex();
+      idx.tracks[String(id)] = entry;
+      writeIndex(idx);
+    });
+  };
+
+  const vigiarDownloads = async () => {
+    const base = getBasePath();
+    if (!base || busy || recuperando) return;
+    busy = true;
+
+    try {
+      if (!fs.existsSync(base)) return;
+      const queue = await apiCall('/queue');
+      if (!queue.ok) return;
+
+      const ativas = (queue.data || [])
+        .filter((t) => t.state !== 'mission accomplished' && t.state !== 'failed')
+        .map((t) => parseArgs(t.args))
+        .filter((a) => a && (a.kind === 'playlist' || a.kind === 'album'));
+
+      if (!ativas.length) {
+        estavel.clear();
+        return;
+      }
+
+      const playlists = [];
+      const albuns = [];
+      for (const args of ativas) {
+        if (args.kind === 'playlist') {
+          const tracks = await playlistTracksCache(args.id);
+          if (!tracks) continue;
+          const porNome = new Map();
+          for (const t of tracks) {
+            const k = chaveNome(`${t.artist && t.artist.name ? t.artist.name : ''} - ${t.title || ''}`);
+            if (!porNome.has(k)) porNome.set(k, []);
+            porNome.get(k).push(t);
+          }
+          playlists.push({ id: args.id, porNome });
+        } else {
+          const tracks = await comCache('al:' + args.id, 300000, () => albumTracks(args.id));
+          const album = await comCache('alinfo:' + args.id, 300000, () => deezerGet(`https://api.deezer.com/album/${args.id}`));
+          if (!tracks || !tracks.length) continue;
+          albuns.push({ id: args.id, tracks, artist: album && album.artist && album.artist.name });
+        }
+      }
+
+      let movidas = 0;
+
+      if (playlists.length) {
+        for (const src of listarAudios(path.join(base, 'playlists'))) {
+          if (!arquivoEstavel(src)) continue;
+          const chave = chaveNome(path.parse(src).name);
+          let achada = null;
+          for (const p of playlists) {
+            const l = p.porNome.get(chave);
+            if (l && l.length) {
+              achada = { p, t: l[0] };
+              break;
+            }
+          }
+          if (!achada) continue; // sem casamento: o fim da tarefa tenta a busca por nome
+          const r = moverFaixaPlaylist(src, achada.p.id, achada.t);
+          if (!r) continue;
+          await registrarMovida(src, r.trackId, r.entry, r.trackId);
+          movidas++;
+        }
+      }
+
+      if (albuns.length) {
+        for (const src of listarAudios(path.join(base, 'albums'))) {
+          if (!arquivoEstavel(src)) continue;
+          const m = /^(\d+)\s*-\s*(.*)$/.exec(path.parse(src).name);
+          if (!m) continue;
+          let achado = null;
+          for (const a of albuns) {
+            const t = a.tracks.find((x) => x.track_position === Number(m[1]));
+            if (t && norm(tituloSemVersao(t.title)) === norm(tituloSemVersao(m[2]))) {
+              achado = { a, t };
+              break;
+            }
+          }
+          if (!achado) continue;
+          const entry = organizeAlbumFile(src, achado.a.id, achado.a.tracks, achado.a.artist);
+          if (!entry || !entry.rel) continue;
+          const fm = /__(\d+)\.\w+$/.exec(entry.rel);
+          await registrarMovida(src, fm ? fm[1] : achado.t.id, entry, achado.t.id);
+          movidas++;
+        }
+      }
+
+      if (movidas) log.log(`organizer/vigia: ${movidas} faixa(s) movida(s) durante o download`);
     } finally {
       busy = false;
     }
@@ -1408,7 +1641,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
         }
       }
       const list = readAlbuns().filter((x) => String(x.id) !== String(id));
-      list.push({ id: String(id), title: t, artist: a, trackIds: trackIds.map(String) });
+      list.push({ id: String(id), title: t, artist: a, trackIds: trackIds.map(String), registradoEm: Date.now() });
       writeAlbuns(list);
       return { ok: true };
     });
@@ -1480,7 +1713,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
     if (!base) return null;
 
     if (!acharFaixaVarrendo && (acharFaixaCache.size === 0 || Date.now() - acharFaixaVarridoEm > 60000)) {
-      varrerFaixas().catch(() => {});
+      varrerFaixas().catch(() => { });
     }
 
     const cached = acharFaixaCache.get(key);
@@ -1493,12 +1726,24 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
     return path.join('Albuns', safeName(a.artist), `${safeName(a.title)}.m3u8`);
   };
 
+  let ultimoLogAlbuns = 0;
+  const logAlbuns = (msg) => {
+    if (Date.now() - ultimoLogAlbuns < 60000) return;
+    ultimoLogAlbuns = Date.now();
+    log.log('organizer/m3u8: ' + msg);
+  };
+
   const fecharAlbuns = () =>
     withAlbuns(async () => {
       const base = getBasePath();
-      if (!base || recuperando || busy) return;
+      if (!base) return;
+      if (recuperando) {
+        logAlbuns('adiado (recuperando falhas)');
+        return;
+      }
       const list = readAlbuns();
       if (!list.length) return;
+      logAlbuns(`passada com ${list.length} álbum(ns) pendente(s)`);
 
       const { tracks } = readIndex();
       const restantes = [];
@@ -1523,7 +1768,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
       };
 
       for (const a of list) {
-        if (a.id) garantirCapaAlbum(a.id).catch(() => {});
+        if (a.id) garantirCapaAlbum(a.id).catch(() => { });
 
         const relM3u8 = m3u8DoAlbum(a);
         const absM3u8 = relM3u8 ? path.join(base, relM3u8) : null;
@@ -1548,6 +1793,9 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
             } catch (e) {
               restantes.push(a);
             }
+          } else if (a.registradoEm && Date.now() - a.registradoEm < 24 * 3600 * 1000) {
+            // registrado antes do download: espera as faixas chegarem
+            restantes.push(a);
           }
           continue;
         }
@@ -1802,10 +2050,10 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
         let faixas = 0;
         try {
           faixas = fs.readdirSync(path.join(base, 'Artistas', it.name)).filter((f) => AUDIO.test(f)).length;
-        } catch (e) {}
+        } catch (e) { }
         if (faixas) artists.push({ name: it.name, faixas, artistId: idDoArtista(it.name) });
       }
-    } catch (e) {}
+    } catch (e) { }
     artists.sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
 
     const albunsDir = path.join(base, 'Albuns');
@@ -1947,12 +2195,39 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
 
     const albumIdDoArquivo = albumIdDoM3u8(full);
 
+    // índice nome-da-faixa -> id, para linhas do .m3u8 sem __id (lista original do downloader)
+    let porNome = null;
+    const acharPorNome = (nomeArq) => {
+      if (!porNome) {
+        porNome = new Map();
+        for (const tid of Object.keys(tracks)) {
+          const r = relDe(tracks[tid]);
+          if (!r) continue;
+          const b = path.basename(r).replace(/__\d+\.[^.]+$/, '');
+          const k = chaveNome(b);
+          if (!porNome.has(k)) porNome.set(k, tid);
+        }
+      }
+      const b = path.basename(String(nomeArq).replace(/\\/g, '/')).replace(/\.[^.]+$/, '');
+      return porNome.get(chaveNome(b)) || '';
+    };
+
     return lerM3u8(full).map((f) => {
-      const abs = path.resolve(path.dirname(full), f.rel);
-      const dentro = abs.toLowerCase().startsWith(raiz) && fs.existsSync(abs);
+      let abs = path.resolve(path.dirname(full), f.rel);
+      let dentro = abs.toLowerCase().startsWith(raiz) && fs.existsSync(abs);
       const m = path.basename(f.rel).match(/__(\d+)\.[^.]+$/);
-      const id = m ? m[1] : '';
+      let id = m ? m[1] : '';
+      if (!id && !dentro) id = acharPorNome(f.rel);
       const entry = id ? tracks[id] : null;
+      // caminho do .m3u8 desatualizado (arquivo foi movido): usa o caminho do índice
+      if (!dentro && entry) {
+        const relIdx = relDe(entry);
+        const alt = relIdx ? path.join(base, relIdx) : '';
+        if (alt && fs.existsSync(alt)) {
+          abs = alt;
+          dentro = true;
+        }
+      }
       return {
         ...f,
         url: dentro ? pathToFileURL(abs).href : '',
@@ -2045,14 +2320,15 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
 
       const restantes = [];
       for (const p of list) {
-        garantirCapaPlaylist(p.id).catch(() => {});
+        garantirCapaPlaylist(p.id).catch(() => { });
 
         const ids = new Set(p.trackIds);
         const enviada = tarefas.some((t) => {
           const a = parseArgs(t.args);
           return a && a.kind === 'track' && ids.has(String(a.id));
         });
-        if (!enviada) {
+        const todasNoIndice = p.trackIds.length > 0 && p.trackIds.every((id) => relDe(idx.tracks[String(id)]));
+        if (!enviada && !todasNoIndice) {
           restantes.push(p);
           continue;
         }
@@ -2077,6 +2353,25 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
         });
         fs.writeFileSync(path.join(folder, `${safeName(p.title)}.m3u8`), lines.join('\r\n') + '\r\n', 'utf8');
         log.log(`organizer: m3u8 da playlist "${p.title}" criado (${ok.length}/${p.trackIds.length} faixas)`);
+
+        // pasta original do downloader sem áudio: remove o "00 *.m3u8" (aponta p/ arquivos que já foram movidos)
+        try {
+          const sub = path.join(folder, p.title);
+          if (fs.existsSync(sub) && !fs.readdirSync(sub).some((n) => AUDIO.test(n))) {
+            for (const n of fs.readdirSync(sub)) {
+              if (/^00 .*\.m3u8$/i.test(n)) {
+                try {
+                  fs.unlinkSync(path.join(sub, n));
+                } catch (e) {
+                  /* em uso: deixa */
+                }
+              }
+            }
+            cleanDirs([sub], base);
+          }
+        } catch (e) {
+          /* ignora */
+        }
       }
 
       if (restantes.length !== list.length) writePlaylists(restantes);
@@ -2445,6 +2740,213 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
   };
 
   // ==========================================================================
+  // ÓRFÃOS: faixas que ficaram em Playlists\<pasta>\ sem tarefa na fila
+  // ==========================================================================
+
+  const buscarPlaylistPorNome = async (titulo, chaves) => {
+    const json = await deezerGet(`https://api.deezer.com/search/playlist?q=${encodeURIComponent(titulo)}&limit=10`);
+    const candidatas = ((json && json.data) || []).filter((p) => norm(p.title) === norm(titulo)).slice(0, 5);
+
+    let melhor = null;
+    for (const p of candidatas) {
+      const tracks = await playlistTracks(p.id);
+      if (!tracks) continue;
+      const set = new Set(
+        tracks.map((t) => chaveNome(`${t.artist && t.artist.name ? t.artist.name : ''} - ${t.title || ''}`))
+      );
+      const acertos = chaves.filter((c) => set.has(c)).length;
+      if (!melhor || acertos > melhor.acertos) melhor = { id: p.id, tracks, acertos };
+    }
+
+    if (!melhor || melhor.acertos < Math.max(1, Math.ceil(chaves.length * 0.5))) return null;
+    return melhor;
+  };
+
+  const buscarFaixaPorNome = async (nomeArq) => {
+    const sep = nomeArq.indexOf(' - ');
+    if (sep < 0) return null;
+    const artista = nomeArq.slice(0, sep).trim();
+    const titulo = nomeArq.slice(sep + 3).trim();
+    const chave = chaveNome(nomeArq);
+    const acha = (json) =>
+      ((json && json.data) || []).find(
+        (t) => chaveNome(`${t.artist && t.artist.name ? t.artist.name : ''} - ${t.title || ''}`) === chave
+      ) || null;
+
+    // 1) busca exata por campos
+    const q = encodeURIComponent(`artist:"${artista}" track:"${titulo}"`);
+    const exata = acha(await deezerGet(`https://api.deezer.com/search?q=${q}&limit=10`));
+    if (exata) return exata;
+
+    // 2) busca solta (o título no Deezer pode ter sufixo, ex.: "(Ao Vivo)")
+    const solta = encodeURIComponent(`${artista} ${titulo}`);
+    return acha(await deezerGet(`https://api.deezer.com/search?q=${solta}&limit=25`));
+  };
+
+  let orfaosRodando = false;
+
+  // retorna -1 quando adiou (fila ocupada/indisponível), ou o nº de faixas movidas
+  const organizarOrfaos = async () => {
+    const base = getBasePath();
+    if (!base || busy || recuperando || orfaosRodando) return -1;
+    orfaosRodando = true;
+    busy = true;
+
+    const pausa = (ms) => new Promise((r) => setTimeout(r, ms));
+    let movidas = 0;
+
+    try {
+      const queue = await apiCall('/queue');
+      if (!queue.ok) return -1;
+      const tarefas = queue.data || [];
+
+      // download em andamento ou arquivo esperando o organizeOnce: não mexe
+      if (tarefas.some((t) => t.state !== 'mission accomplished' && t.state !== 'failed')) return -1;
+      const feitas = new Set(readIndex().tasks);
+      if (
+        tarefas.some(
+          (t) => t.state === 'mission accomplished' && parseArgs(t.args) && temArquivo(t) && !feitas.has(String(t.id))
+        )
+      )
+        return -1;
+
+      const raiz = path.join(base, 'Playlists');
+      let pastas = [];
+      try {
+        pastas = fs.readdirSync(raiz, { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith('.'));
+      } catch (e) {
+        return 0;
+      }
+
+      for (const pasta of pastas) {
+        try {
+          const dir = path.join(raiz, pasta.name);
+          const titulo = pasta.name;
+
+          const audios = fs.readdirSync(dir).filter((n) => AUDIO.test(n));
+          if (!audios.length) continue;
+
+          // arquivo mexido há menos de 2 min pode estar sendo baixado
+          const agora = Date.now();
+          const recente = audios.some((n) => {
+            try {
+              return agora - fs.statSync(path.join(dir, n)).mtimeMs < 120000;
+            } catch (e) {
+              return true;
+            }
+          });
+          if (recente) continue;
+
+          const chaves = audios.map((n) => chaveNome(path.parse(n).name));
+
+          let pl = null;
+          if (norm(titulo)) {
+            pl = await buscarPlaylistPorNome(titulo, chaves);
+            await pausa(120);
+          }
+
+          const porChave = new Map();
+          if (pl) {
+            for (const t of pl.tracks) {
+              const k = chaveNome(`${t.artist && t.artist.name ? t.artist.name : ''} - ${t.title || ''}`);
+              if (!porChave.has(k)) porChave.set(k, []);
+              porChave.get(k).push(t);
+            }
+          }
+
+          const resolvidas = [];
+          for (const nome of audios) {
+            const nomeSemExt = path.parse(nome).name;
+            const src = path.join(dir, nome);
+
+            let t = null;
+            const lista = porChave.get(chaveNome(nomeSemExt));
+            if (lista && lista.length) t = lista.shift();
+            if (!t) {
+              t = await buscarFaixaPorNome(nomeSemExt);
+              await pausa(120);
+            }
+            if (!t || !t.id) {
+              log.warn(`organizer/órfãos: "${nome}" sem id; fica em "${titulo}"`);
+              continue;
+            }
+
+            const artista = (t.artist && t.artist.name) || 'Desconhecido';
+            const rel = moveToArtist(src, artista, t.id);
+            if (!rel) continue;
+
+            resolvidas.push({ t, rel });
+            movidas++;
+
+            if (t.album && t.album.id) garantirCapaAlbum(t.album.id).catch(() => { });
+            if (t.artist && t.artist.id) garantirCapaArtista(t.artist.id, artista).catch(() => { });
+            registrarAlbumDaFaixa(t).catch(() => { });
+          }
+
+          if (!resolvidas.length) continue;
+
+          await withIndex(() => {
+            const idx = readIndex();
+            for (const { t, rel } of resolvidas) {
+              idx.tracks[String(t.id)] = {
+                rel,
+                albumId: t.album && t.album.id ? String(t.album.id) : '',
+                artistId: t.artist && t.artist.id ? String(t.artist.id) : ''
+              };
+            }
+            writeIndex(idx);
+          });
+
+          const m3u8 = path.join(raiz, `${safeName(titulo)}.m3u8`);
+          if (!fs.existsSync(m3u8)) {
+            const pos = new Map(pl ? pl.tracks.map((t, i) => [String(t.id), i]) : []);
+            const vistos = new Set();
+            const ordenadas = [...resolvidas]
+              .sort((a, b) => (pos.get(String(a.t.id)) ?? 1e9) - (pos.get(String(b.t.id)) ?? 1e9))
+              .filter(({ t }) => (vistos.has(String(t.id)) ? false : vistos.add(String(t.id))));
+
+            const linhas = ['#EXTM3U'];
+            ordenadas.forEach(({ t, rel }) => {
+              const caminho = path.relative(raiz, path.join(base, rel)).replace(/\\/g, '/');
+              linhas.push(linhaExtinf(t, caminho), caminho);
+            });
+            fs.writeFileSync(m3u8, linhas.join('\r\n') + '\r\n', 'utf8');
+          }
+
+          if (pl) garantirCapaPlaylist(pl.id, titulo).catch(() => { });
+
+          // pasta sem áudio sobrando: remove o 00 *.m3u8 do kmille2 e a pasta
+          const sobrou = fs.readdirSync(dir).some((n) => AUDIO.test(n));
+          if (!sobrou && fs.existsSync(m3u8)) {
+            for (const n of fs.readdirSync(dir)) {
+              if (/^00 .*\.m3u8$/i.test(n)) {
+                try {
+                  fs.unlinkSync(path.join(dir, n));
+                } catch (e) {
+                  /* em uso: deixa */
+                }
+              }
+            }
+            cleanDirs([dir], base);
+          }
+
+          log.log(
+            `organizer/órfãos: "${titulo}" ${resolvidas.length}/${audios.length} faixas${pl ? ' (playlist ' + pl.id + ')' : ' (busca por faixa)'}`
+          );
+        } catch (e) {
+          log.warn(`organizer/órfãos: erro em "${pasta.name}": ${e.message}`);
+        }
+      }
+
+      if (movidas) log.log(`organizer/órfãos: ${movidas} faixa(s) movida(s) para Artistas`);
+      return movidas;
+    } finally {
+      busy = false;
+      orfaosRodando = false;
+    }
+  };
+
+  // ==========================================================================
   // INICIALIZAÇÃO
   // ==========================================================================
 
@@ -2480,11 +2982,24 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
         log.warn('organizer: erro no backfill de álbuns: ' + e.message);
       }
 
-      organizeOnce().catch((e) => log.warn('organizer: erro no organizeOnce inicial: ' + e.message));
+      const tentarOrfaos = async (n) => {
+        const r = await organizarOrfaos();
+        if (r === -1 && n < 5) setTimeout(() => tentarOrfaos(n + 1).catch(() => { }), 30000).unref();
+      };
+
+      organizeOnce()
+        .catch((e) => log.warn('organizer: erro no organizeOnce inicial: ' + e.message))
+        .then(() => tentarOrfaos(1))
+        .catch((e) => log.warn('organizer/órfãos: erro: ' + e.message));
       repararM3u8().catch((e) => log.warn('organizer/m3u8: erro no reparo: ' + e.message));
 
       setInterval(
         () => organizeOnce().catch((e) => log.warn('organizer: erro: ' + (e && e.stack ? e.stack : e))),
+        ORG_INTERVAL
+      ).unref();
+
+      setInterval(
+        () => vigiarDownloads().catch((e) => log.warn('organizer/vigia: erro: ' + (e && e.stack ? e.stack : e))),
         ORG_INTERVAL
       ).unref();
 
@@ -2508,6 +3023,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, log = console }) => {
   return {
     start,
     runOnce: organizeOnce,
+    organizarOrfaos,
     flush,
     registrarAlbum,
     fecharAlbuns,
