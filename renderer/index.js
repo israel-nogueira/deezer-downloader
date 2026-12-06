@@ -468,7 +468,7 @@
 		document.querySelectorAll(".chk-offline").forEach((c) => (c.checked = soOffline));
 
 		// Tabelas sem paginação: esconde linhas online e renumera
-		["t-album", "t-favs"].forEach((id) =>
+		["t-album", "t-favs", "lc-rows"].forEach((id) =>
 			aplicarFiltroOfflineTabela(document.getElementById(id))
 		);
 
@@ -897,6 +897,55 @@
 	const linhaVazia = (texto, colunas) =>
 		`<tr><td colspan="${colunas}" style="color: var(--mut); padding: 18px 0">${esc(texto)}</td></tr>`;
 
+	// Álbuns locais: por padrão só os baixados como álbum e/ou favoritados; checkbox mostra também os álbuns das faixas soltas
+	const libAl = { todos: [], baix: new Set(), fav: new Set(), mostrarTodos: false };
+
+	function renderLibAlbums(aplicarCapas = false) {
+		const interesse = (a) => a.completo || libAl.baix.has(String(a.albumId)) || libAl.fav.has(String(a.albumId));
+		const lista = libAl.mostrarTodos ? libAl.todos : libAl.todos.filter(interesse);
+		put(
+			"g-lib-albums",
+			lista.length
+				? lista
+					.map((a, i) =>
+						cardHTML({
+							title: esc(a.title),
+							sub: `${esc(a.artist)} • ${contar(a.faixas)}`,
+							type: "album",
+							seed: i + 1,
+							rel: a.rel,
+							coverTipo: "album",
+							coverId: a.albumId,
+							temOffline: (a.faixas || 0) > 0,
+						})
+					)
+					.join("")
+				: `<small style="color: var(--mut)">${libAl.todos.length ? 'Nenhum álbum baixado ou favoritado. Marque "Mostrar todos" para ver os álbuns das faixas.' : "Nenhum álbum na pasta ainda"}</small>`
+		);
+		try { atualizarAbas(); } catch (e) { }
+		filtrarCards("al-filtro", "g-lib-albums", "al-contagem");
+		if (aplicarCapas) {
+			document.querySelectorAll("#g-lib-albums .cv[data-cover-tipo]").forEach((el) => aplicarCapa(el));
+			try { aplicarFiltroOffline(); marcarTocando(); } catch (e) { }
+		}
+	}
+
+	// Favoritos do Deezer vêm da rede (cache no main): não trava a tela, só reaplica o filtro quando chegar
+	async function atualizarInteresseAlbuns() {
+		if (!backend.albumsInteresse) return;
+		try {
+			const r = await backend.albumsInteresse();
+			if (!r) return;
+			const baix = new Set((r.baixados || []).map(String));
+			const fav = new Set((r.favoritos || []).map(String));
+			const igual = (x, y) => x.size === y.size && [...x].every((v) => y.has(v));
+			if (igual(baix, libAl.baix) && igual(fav, libAl.fav)) return;
+			libAl.baix = baix;
+			libAl.fav = fav;
+			renderLibAlbums(true);
+		} catch (e) { /* mantém o que tem */ }
+	}
+
 	async function carregarBiblioteca() {
 		if (!backend.biblioteca) return;
 
@@ -932,25 +981,9 @@
 				: '<small style="color: var(--mut)">Nenhum artista na pasta ainda</small>'
 		);
 
-		put(
-			"g-lib-albums",
-			albuns.length
-				? albuns
-					.map((a, i) =>
-						cardHTML({
-							title: esc(a.title),
-							sub: `${esc(a.artist)} • ${contar(a.faixas)}`,
-							type: "album",
-							seed: i + 1,
-							rel: a.rel,
-							coverTipo: "album",
-							coverId: a.albumId,
-							temOffline: (a.faixas || 0) > 0,
-						})
-					)
-					.join("")
-				: '<small style="color: var(--mut)">Nenhum álbum na pasta ainda</small>'
-		);
+		libAl.todos = albuns;
+		renderLibAlbums();
+		atualizarInteresseAlbuns();
 		try { atualizarAbas(); } catch (e) { }
 
 		let plsMeta = [];
@@ -1178,6 +1211,52 @@
 			</tr>`;
 	}
 
+	// Faixa do álbum que só existe online: apagada, toca só a demo
+	function linhaOnlineLocalHTML(t, n, albumId) {
+		const artista = (t.artist && t.artist.name) || "";
+		const cAttrs = albumId ? ` data-cover-tipo="album" data-cover-id="${esc(albumId)}"` : "";
+		const prev = t.preview || "";
+		const acao = prev
+			? '<button class="ibtn" data-tip="Tocar demo"><svg class="i f"><use href="#i-play"/></svg></button><button class="dl"><svg class="i sm"><use href="#i-download"/></svg>Baixar</button>'
+			: '<span class="tag s-err">Indisponível</span>';
+		return `<tr class="row so-online" data-i="${n}" data-id="${esc(t.id || "")}" data-preview="${esc(prev)}" data-off="0">
+			<td></td>
+			<td>${n}</td>
+			<td><div class="t-cv"><div class="cv" style="background:${grad(n + 1)}"${cAttrs}></div><div><b>${esc(t.title || "")}</b><small>${esc(artista)}</small></div></div></td>
+			<td>${t.duration > 0 ? fmtT(t.duration) : "--:--"}</td>
+			<td><div class="acts">${acao}</div></td>
+			</tr>`;
+	}
+
+	// Lista completa do álbum (ordem do Deezer): usa o arquivo local quando existe; sobras locais vão no fim
+	function mesclarAlbumLocal(faixas, online) {
+		if (!online.length) return faixas.map((f) => ({ f, n: f.n }));
+		const tituloDe = (f) => {
+			const sep = f.nome.indexOf(" - ");
+			return norm(sep > 0 ? f.nome.slice(sep + 3) : f.nome);
+		};
+		const porId = new Map(faixas.filter((f) => f.id).map((f) => [String(f.id), f]));
+		const porTitulo = new Map();
+		faixas.forEach((f) => { const k = tituloDe(f); if (!porTitulo.has(k)) porTitulo.set(k, f); });
+		const usados = new Set();
+		const itens = [];
+		online.forEach((t, i) => {
+			const n = i + 1;
+			let f = porId.get(String(t.id));
+			if (!f || usados.has(f)) {
+				const g = porTitulo.get(norm(t.title));
+				f = g && !usados.has(g) ? g : null;
+			}
+			if (f) { usados.add(f); itens.push({ f: { ...f, n }, n }); }
+			else itens.push({ t, n });
+		});
+		faixas.filter((f) => !usados.has(f)).forEach((f) => {
+			const n = itens.length + 1;
+			itens.push({ f: { ...f, n }, n });
+		});
+		return itens;
+	}
+
 	let localFila = [];
 	let capasSemIdToken = 0;
 	const capasSemIdCache = new Map();
@@ -1239,27 +1318,33 @@
 		await Promise.all([worker(), worker(), worker()]);
 	}
 
-	async function abrirLocal(rel, titulo, origem) {
+	// Álbum/playlist aberto na página local (para recarregar quando uma faixa online termina de baixar)
+	let localAtual = null;
+
+	// silencioso: recarrega a lista sem piscar nem voltar ao topo (usado após downloads)
+	async function abrirLocal(rel, titulo, origem, opts = {}) {
+		const silencioso = !!opts.silencioso;
 		const tbl = document.getElementById("lc-rows");
 		const back = document.getElementById("lc-back");
-
-		document.getElementById("lc-title").textContent = titulo;
-		document.getElementById("lc-artist").textContent = "";
-		document.getElementById("lc-info").textContent = "Carregando...";
+		localAtual = { rel, titulo, origem, albumId: "", artist: "", trackIds: [] };
 
 		const coverEl = document.getElementById("lc-cover");
-		coverEl.style.background = "";
-		coverEl.style.backgroundImage = "";
-
 		back.dataset.view = origem;
-		tbl.innerHTML = "";
-		const lcf = document.getElementById("lc-filtro");
-		if (lcf) lcf.value = "";
-		const lcc = document.getElementById("lc-contagem");
-		if (lcc) lcc.textContent = "";
-		showView("local");
-		const nav = document.querySelector(`.nav a[data-view="${origem}"]`);
-		if (nav) nav.classList.add("on");
+		if (!silencioso) {
+			document.getElementById("lc-title").textContent = titulo;
+			document.getElementById("lc-artist").textContent = "";
+			document.getElementById("lc-info").textContent = "Carregando...";
+			coverEl.style.background = "";
+			coverEl.style.backgroundImage = "";
+			tbl.innerHTML = "";
+			const lcf = document.getElementById("lc-filtro");
+			if (lcf) lcf.value = "";
+			const lcc = document.getElementById("lc-contagem");
+			if (lcc) lcc.textContent = "";
+			showView("local");
+			const nav = document.querySelector(`.nav a[data-view="${origem}"]`);
+			if (nav) nav.classList.add("on");
+		}
 
 		const btnPlay = document.getElementById("lc-play");
 		if (btnPlay) {
@@ -1318,16 +1403,50 @@
 		}
 		document.getElementById("lc-info").textContent = partesInfo.join("  ·  ");
 
-		tbl.innerHTML = faixas.map((f) => linhaLocalHTML(f)).join("");
-		await enriquecerFaixas(faixas);
-		tbl.innerHTML = faixas.map((f) => linhaLocalHTML(f)).join("");
+		if (!silencioso) tbl.innerHTML = faixas.map((f) => linhaLocalHTML(f)).join("");
+		const [, rAlb] = await Promise.all([
+			enriquecerFaixas(faixas),
+			ehAlbum && albumId && backend.albumTracks ? backend.albumTracks(albumId).catch(() => null) : null,
+		]);
+		const onlineTracks = rAlb && rAlb.ok && Array.isArray(rAlb.data) ? rAlb.data : [];
+		if (localAtual) Object.assign(localAtual, { albumId, artist: artista, trackIds: onlineTracks.map((t) => t.id) });
+
+		// Já baixada, mas o m3u8 do álbum ainda não listou: monta a linha local pelo arquivo da biblioteca
+		for (const t of onlineTracks) {
+			const tid = String(t.id);
+			if (!offIds.has(tid) || faixas.some((f) => String(f.id) === tid) || !backend.libraryPath) continue;
+			try {
+				const url = await backend.libraryPath(tid);
+				if (!url) continue;
+				const art = (t.artist && t.artist.name) || "";
+				faixas.push({
+					id: tid,
+					nome: art ? `${art} - ${t.title}` : t.title,
+					url,
+					dur: t.duration || 0,
+					artistName: art,
+					artistId: (t.artist && t.artist.id) || "",
+					albumId,
+					albumTitle: titulo,
+					n: faixas.length + 1,
+				});
+			} catch (e) { /* segue como online */ }
+		}
+		const itens = mesclarAlbumLocal(faixas, onlineTracks);
+		const faixasLocais = itens.filter((it) => it.f).map((it) => it.f);
+		tbl.innerHTML = itens.map((it) => (it.f ? linhaLocalHTML(it.f) : linhaOnlineLocalHTML(it.t, it.n, albumId))).join("");
+		if (onlineTracks.length && itens.length > faixasLocais.length) {
+			partesInfo[0] = `${faixasLocais.length} de ${itens.length} faixas offline`;
+			document.getElementById("lc-info").textContent = partesInfo.join("  ·  ");
+		}
 		[...tbl.querySelectorAll(".t-cv .cv[data-cover-tipo]")].forEach((el) => aplicarCapa(el));
 
-		capasFaixasSemId(faixas, tbl).catch(() => { });
+		capasFaixasSemId(faixasLocais, tbl).catch(() => { });
 
+		aplicarFiltroOfflineTabela(tbl);
 		filtrarLinhas("lc-filtro", "lc-rows", "lc-contagem");
 
-		localFila = faixas
+		localFila = faixasLocais
 			.filter((f) => f.id && f.url)
 			.map((f) => {
 				const sep = f.nome.indexOf(" - ");
@@ -1344,6 +1463,7 @@
 			.filter((x) => x.preview);
 
 		if (btnPlay) btnPlay.disabled = !localFila.length;
+		refreshSlots();
 		marcarTocando();
 	}
 
@@ -1390,6 +1510,10 @@
 	].forEach(([i, g, c]) =>
 		document.getElementById(i)?.addEventListener("input", () => filtrarCards(i, g, c))
 	);
+	document.getElementById("al-todos")?.addEventListener("change", (e) => {
+		libAl.mostrarTodos = e.target.checked;
+		renderLibAlbums(true);
+	});
 	document.getElementById("lc-filtro")?.addEventListener("input", () => filtrarLinhas("lc-filtro", "lc-rows", "lc-contagem"));
 
 	/* ==========================================================================
@@ -1492,6 +1616,7 @@
 		document.getElementById("np-artist").textContent = item.artist || "";
 		const coverEl = document.getElementById("np-cover");
 		coverEl.style.background = bgCapa(item.cover) || grad(1);
+		if (backend.playerCapa) backend.playerCapa(item.cover || "");
 		const bAdd = document.getElementById("b-add-pl");
 		if (bAdd) bAdd.disabled = !item.id;
 		curRow = item.rowRef || null;
@@ -1521,7 +1646,10 @@
 		if (!row) return;
 		const tbody = row.closest("tbody");
 		if (!tbody) return;
-		const rows = [...tbody.querySelectorAll("tr.row")].filter((r) => r.dataset.preview);
+		const soLocais = tbody.id === "lc-rows" && row.dataset.offline === "1";
+		const rows = [...tbody.querySelectorAll("tr.row")].filter(
+			(r) => r.dataset.preview && r.style.display !== "none" && (!soLocais || r.dataset.offline === "1")
+		);
 		const idx = rows.indexOf(row);
 		tocarFila(rows.map(montarItem), idx);
 	};
@@ -1951,10 +2079,15 @@
 	let dlPage = 1;
 	function renderQueue(tasks) {
 		const list = document.getElementById("dl-list");
-		const todos = tasks.filter((t) => !dlHidden.has(String(t.id))).reverse();
+		// Tarefas do "Baixar todas" dos favoritos já aparecem na "Fila de favoritos": não repete aqui
+		const doLoteFavs = (t) => {
+			const m = dlMeta[String(t.id)] || t.meta;
+			return !!(m && m.id && favQ.todos.has(String(m.id)));
+		};
+		const todos = tasks.filter((t) => !dlHidden.has(String(t.id)) && !doLoteFavs(t)).reverse();
 		const pager = document.getElementById("dl-pager");
 		if (!todos.length) {
-			list.innerHTML = '<p style="color:var(--mut)">Nenhum download.</p>';
+			list.innerHTML = favQ.itens.length ? "" : '<p style="color:var(--mut)">Nenhum download.</p>';
 			pagerRender(pager, 1, 0, () => { });
 			return;
 		}
@@ -2030,6 +2163,16 @@
 							mudou = true;
 						}
 						if (mudou) renderMusicasOffline();
+					}
+					// página local aberta: faixas que acabaram de baixar viram linhas offline
+					if (localAtual && document.getElementById("v-local")?.classList.contains("on")) {
+						const novas = [...document.querySelectorAll("#lc-rows tr.row.so-online")].some((r) => offIds.has(String(r.dataset.id)));
+						if (novas) {
+							const main = document.getElementById("main");
+							const y = main ? main.scrollTop : 0;
+							await abrirLocal(localAtual.rel, localAtual.titulo, localAtual.origem, { silencioso: true });
+							if (main) main.scrollTop = y;
+						}
 					}
 				})
 				.catch(() => { });
@@ -2180,7 +2323,12 @@
 		item.remove();
 	});
 
+	document.getElementById("dl-favq")?.addEventListener("click", (e) => {
+		if (e.target.closest("#dl-favq-parar")) onFav.parar = true;
+	});
+
 	document.getElementById("dl-clear").addEventListener("click", () => {
+		favQ.itens.filter((x) => x.estado === "err").forEach((x) => favQRemover(x.id));
 		lastTasks.forEach((t) => stateMap(t.state) === "err" && dlHidden.add(String(t.id)));
 		renderQueue(lastTasks);
 	});
@@ -2594,7 +2742,7 @@
 			return st === "queue" || st === "run" ? st : null;
 		})();
 
-		document.querySelectorAll("#t-results tr.row, #t-artist-top tr.row, #t-album tr.row, #ex-tracks tr.row, #t-online-pl tr.row").forEach((row) => {
+		document.querySelectorAll("#t-results tr.row, #t-artist-top tr.row, #t-album tr.row, #ex-tracks tr.row, #t-online-pl tr.row, #lc-rows tr.row.so-online").forEach((row) => {
 			const acts = row.querySelector(".acts");
 			if (!acts) return;
 			let slot = acts.querySelector(".dl-slot");
@@ -2614,6 +2762,16 @@
 				slot.dataset.st = st;
 			}
 		});
+
+		const lcAll = document.getElementById("lc-all");
+		if (lcAll) {
+			const baixaveis = [...document.querySelectorAll("#lc-rows tr.row.so-online")].filter((r) => r.dataset.id && !r.querySelector(".tag.s-err"));
+			const ocupado = baixaveis.length > 0 && baixaveis.every((r) => ["queue", "run"].includes(jobStatus(jobKey("track", r.dataset.id))));
+			lcAll.style.display = baixaveis.length ? "" : "none";
+			lcAll.disabled = ocupado;
+			const tx = document.getElementById("lc-all-txt");
+			if (tx) tx.textContent = ocupado ? "Baixando..." : "Baixar todas online";
+		}
 
 		const aAll = document.getElementById("a-all");
 		if (!aAll || !curAlbum) return;
@@ -2706,8 +2864,8 @@
 		return true;
 	}
 
-	async function startDownload(row) {
-		if (!(await garantirSessao())) return false;
+	async function startDownload(row, opts = {}) {
+		if (!opts.semSessao && !(await garantirSessao())) return false;
 		const type = row.dataset.type || "track";
 
 		if (row.closest("#t-album") && curAlbum) {
@@ -2741,7 +2899,7 @@
 			}
 		}
 
-		if (type === "track" && backend.registrarAlbum) {
+		if (type === "track" && backend.registrarAlbum && !opts.semRegistro) {
 			if (curAlbum && !curAlbum.playlist && row.closest("#t-album") && curAlbum.tracks && curAlbum.tracks.length) {
 				backend.registrarAlbum({
 					id: curAlbum.id,
@@ -2795,13 +2953,30 @@
 		return true;
 	}
 
-	["t-results", "t-artist-top", "t-album", "ex-tracks"].forEach((id) => {
+	["t-results", "t-artist-top", "t-album", "ex-tracks", "lc-rows"].forEach((id) => {
 		const el = document.getElementById(id);
 		if (!el) return;
 		el.addEventListener("click", (e) => {
 			const btn = e.target.closest(".dl");
 			if (btn) startDownload(btn.closest("tr.row"));
 		});
+	});
+
+	// Página local do álbum: baixa de uma vez as faixas que só existem online
+	document.getElementById("lc-all")?.addEventListener("click", async (e) => {
+		const btn = e.currentTarget;
+		if (btn.disabled) return;
+		const rows = [...document.querySelectorAll("#lc-rows tr.row.so-online")].filter(
+			(r) => r.dataset.id && !r.querySelector(".tag.s-err") && !["queue", "run"].includes(jobStatus(jobKey("track", r.dataset.id)))
+		);
+		if (!rows.length) return;
+		if (!(await garantirSessao())) return;
+		btn.disabled = true;
+		if (localAtual && localAtual.albumId && localAtual.trackIds.length && backend.registrarAlbum) {
+			backend.registrarAlbum({ id: localAtual.albumId, title: localAtual.titulo, artist: localAtual.artist, trackIds: localAtual.trackIds });
+		}
+		for (const row of rows) await startDownload(row, { semSessao: true, semRegistro: true });
+		refreshSlots();
 	});
 
 	document.getElementById("a-all").addEventListener("click", async (e) => {
@@ -4388,6 +4563,112 @@
 	const ON_PAGE = 30;
 	const onPl = { index: 0, filtro: "todas", busca: "", carregando: false, baixando: false, total: null };
 	const onFav = { index: 0, carregando: false, rodando: false, parar: false, total: null, filtro: false, pend: [], locais: {}, indisp: new Set(), ids: [], lista: [], det: new Map(), page: 1, tok: 0, datas: {}, ordem: "desc", busca: "", buscaSet: null };
+
+	// Fila do "Baixar todas" dos favoritos (só existe no renderer: o servidor conhece apenas a faixa em andamento)
+	const favQ = { itens: [], mapa: new Map(), todos: new Set(), ok: 0, page: 1, carregando: false, tentados: new Set() };
+
+	function favQLinha(id) {
+		const row = document.querySelector(`#t-online-fav tr.row[data-id="${id}"]`);
+		const acts = row && row.querySelector(".acts");
+		if (acts) acts.innerHTML = onFavAcaoHTML(id, row.dataset.localId);
+	}
+
+	function favQIniciar(ids) {
+		favQ.itens = ids.map((id) => ({ id: String(id), estado: "fila", erro: "" }));
+		favQ.mapa = new Map(favQ.itens.map((x) => [x.id, x]));
+		favQ.todos = new Set(favQ.itens.map((x) => x.id));
+		favQ.ok = 0;
+		favQ.page = 1;
+		favQ.tentados.clear();
+		favQ.itens.forEach((x) => favQLinha(x.id));
+		renderFavQ();
+	}
+
+	function favQEstado(id, estado, erro = "") {
+		const it = favQ.mapa.get(String(id));
+		if (!it) return;
+		it.estado = estado;
+		it.erro = erro;
+		favQLinha(it.id);
+		renderFavQ();
+	}
+
+	function favQRemover(id, contarOk = false) {
+		const it = favQ.mapa.get(String(id));
+		if (!it) return;
+		favQ.mapa.delete(it.id);
+		favQ.itens = favQ.itens.filter((x) => x !== it);
+		if (contarOk) favQ.ok++;
+		renderFavQ();
+	}
+
+	// Fim do lote: o que sobrou na fila/andamento volta a ser botão "Baixar"; erros ficam listados
+	function favQFinalizar() {
+		const sobras = favQ.itens.filter((x) => x.estado === "fila" || x.estado === "run");
+		sobras.forEach((x) => { favQ.mapa.delete(x.id); });
+		favQ.itens = favQ.itens.filter((x) => !sobras.includes(x));
+		sobras.forEach((x) => favQLinha(x.id));
+		renderFavQ();
+	}
+
+	async function renderFavQ() {
+		const box = document.getElementById("dl-favq");
+		const pager = document.getElementById("dl-favq-pager");
+		if (!box) return;
+		const its = favQ.itens;
+		if (!its.length) {
+			box.innerHTML = "";
+			if (pager) pager.innerHTML = "";
+			return;
+		}
+		const run = its.filter((x) => x.estado === "run");
+		const fila = its.filter((x) => x.estado === "fila");
+		const err = its.filter((x) => x.estado === "err");
+		const ordem = [...run, ...fila, ...err];
+		const pages = Math.max(1, Math.ceil(ordem.length / PG));
+		if (favQ.page > pages) favQ.page = pages;
+		const ini = (favQ.page - 1) * PG;
+		const vis = ordem.slice(ini, ini + PG);
+
+		const resumo = [
+			`${run.length} baixando`,
+			`${fila.length} na fila`,
+			err.length ? `${err.length} com erro` : "",
+			favQ.ok ? `${favQ.ok} concluída(s)` : "",
+		].filter(Boolean).join(" · ");
+
+		const linhas = vis.map((it, i) => {
+			const t = onFav.det.get(it.id);
+			const cls = it.estado === "run" ? "run" : it.estado === "err" ? "err" : "queue";
+			const info = it.estado === "run" ? "Baixando..." : it.estado === "err" ? it.erro || "Erro" : "Na fila";
+			const bg = t && t.cover ? `url('${esc(t.cover)}') center/cover` : grad(ini + i + 3);
+			return `<div class="dl-item ${cls}" data-id="${esc(it.id)}">
+				<div class="cv" style="background:${bg}"></div>
+				<div><b>${esc(t ? t.title : "Faixa " + it.id)}</b><small>${esc(t ? t.artist : "")}</small></div>
+				<div class="dl-prog"><div class="bar"><i style="width:${it.estado === "err" ? 100 : 0}%"></i></div><small class="dl-info">${esc(info)}</small></div>
+				<span class="dl-pct"></span><span></span><span></span><span></span>
+				</div>`;
+		}).join("");
+
+		box.innerHTML = `<div class="favq-h"><b>Fila de favoritos</b><span>${resumo}</span>${onFav.rodando ? '<button type="button" class="btn-ghost" id="dl-favq-parar" style="margin-left:auto">Parar</button>' : ""}</div>${linhas}`;
+		pagerRender(pager, favQ.page, ordem.length, (p) => {
+			favQ.page = p;
+			renderFavQ();
+		});
+
+		// Metadados (título/artista/capa) das faixas visíveis que ainda não foram carregadas
+		const faltam = vis.map((x) => x.id).filter((id) => !onFav.det.has(id) && !favQ.tentados.has(id));
+		if (faltam.length && !favQ.carregando && backend.profileFavorites) {
+			favQ.carregando = true;
+			faltam.forEach((id) => favQ.tentados.add(id));
+			try {
+				const r = await backend.profileFavorites({ ids: faltam });
+				if (r && r.ok) r.data.tracks.forEach((t) => onFav.det.set(String(t.id), t));
+			} catch (e) { /* mantém "Faixa id" */ }
+			favQ.carregando = false;
+			if (favQ.itens.length) renderFavQ();
+		}
+	}
 	const abas = { fv: "local", pl: "local", al: "local" };
 	const onAl = { index: 0, busca: "", carregando: false, total: null };
 	const onEl = (id) => document.getElementById(id);
@@ -4595,6 +4876,9 @@
 		const lid = String(idLocal || id);
 		if (offFavs.has(String(id)) || offFavs.has(lid)) return cpBtn + STATUS_TAG.done;
 		if (onFav.indisp.has(String(id))) return STATUS_TAG.indisp;
+		const q = favQ.mapa.get(String(id));
+		if (q && q.estado === "fila") return STATUS_TAG.queue;
+		if (q && q.estado === "run") return STATUS_TAG.run;
 		return '<button class="dl"><svg class="i sm"><use href="#i-download"/></svg>Baixar</button>';
 	}
 
@@ -4757,6 +5041,9 @@
 		btn.innerHTML = html;
 	}
 
+	// Downloads simultâneos do "Baixar todas" (o servidor Python tem 4 workers; 3 deixa 1 livre p/ downloads manuais)
+	const FAV_PARALELO = 3;
+
 	async function onFavBaixarTudo() {
 		if (onFav.rodando) return;
 		if (!(await garantirSessao())) return;
@@ -4792,27 +5079,38 @@
 
 		let feitas = 0, erros = 0, indisp = 0, expirou = false;
 		const errosMsgs = [];
+		favQIniciar(ids);
 		try {
-			for (let i = 0; i < ids.length; i++) {
-				if (onFav.parar) break;
-				prog.textContent = `Baixando ${i + 1}/${ids.length}` + (erros ? ` · ${erros} erro(s)` : "");
-				const r = await backend.favoritesAdd(ids[i]);
-				if (r && r.ok) {
-					feitas++;
-					offFavs.add(String(ids[i]));
-					marcarFavOffline(document.querySelector(`#t-online-fav tr.row[data-id="${ids[i]}"]`), r.id);
+			let prox = 0;
+			const trabalhar = async () => {
+				while (!onFav.parar && !expirou) {
+					const i = prox++;
+					if (i >= ids.length) break;
+					const id = String(ids[i]);
+					favQEstado(id, "run");
+					prog.textContent = `Baixando ${feitas + erros + indisp + 1}/${ids.length}` + (erros ? ` · ${erros} erro(s)` : "");
+					const r = await backend.favoritesAdd(id);
+					if (r && r.ok) {
+						feitas++;
+						offFavs.add(id);
+						favQRemover(id, true);
+						marcarFavOffline(document.querySelector(`#t-online-fav tr.row[data-id="${id}"]`), r.id);
+					}
+					else if (r && r.indisponivel) {
+						indisp++;
+						onFav.indisp.add(id);
+						favQRemover(id);
+						const acts = document.querySelector(`#t-online-fav tr.row[data-id="${id}"] .acts`);
+						if (acts) acts.innerHTML = STATUS_TAG.indisp;
+					}
+					else if (r && r.error === "sessao-expirada") { if (!expirou) { expirou = true; abrirModalLogin(); } favQEstado(id, "fila"); }
+					else { erros++; errosMsgs.push(`${id}: ${(r && r.error) || "erro"}`); favQEstado(id, "err", (r && r.error) || "erro"); }
 				}
-				else if (r && r.indisponivel) {
-					indisp++;
-					onFav.indisp.add(String(ids[i]));
-					const acts = document.querySelector(`#t-online-fav tr.row[data-id="${ids[i]}"] .acts`);
-					if (acts) acts.innerHTML = STATUS_TAG.indisp;
-				}
-				else if (r && r.error === "sessao-expirada") { expirou = true; abrirModalLogin(); break; }
-				else { erros++; errosMsgs.push(`${ids[i]}: ${(r && r.error) || "erro"}`); }
-			}
+			};
+			await Promise.all(Array.from({ length: Math.min(FAV_PARALELO, ids.length) }, trabalhar));
 		} finally {
 			onFav.rodando = false;
+			favQFinalizar();
 			btn.disabled = false;
 			parar.style.display = "none";
 			await atualizarOfflineLeve();

@@ -2059,6 +2059,12 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     const albunsDir = path.join(base, 'Albuns');
     const albums = listarM3u8(albunsDir, '').filter((a) => m3u8TemFaixaNoDisco(path.join(base, a.rel)));
     albums.sort((a, b) => a.title.localeCompare(b.title, "pt-BR"));
+    // completo = o m3u8 já tem todas as faixas do álbum (álbum de verdade, não só faixas soltas)
+    const totais = new Map(readAlbuns().map((x) => [String(x.id), (x.trackIds || []).length]));
+    albums.forEach((a) => {
+      const tot = totais.get(String(a.albumId)) || 0;
+      a.completo = tot >= 2 && a.faixas >= tot;
+    });
 
     const playlists = listarM3u8(path.join(base, 'Playlists'), '')
       .filter((p) => String(p.title).toLowerCase() !== FAVS_TITLE.toLowerCase())

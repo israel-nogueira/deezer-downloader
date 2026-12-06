@@ -322,6 +322,8 @@ function atualizarThumbar() {
   }
 }
 
+ipcMain.on('player:capa', () => { /* recurso desligado */ });
+
 ipcMain.on('player:estado', (event, tocando) => {
   thumbTocando = !!tocando;
   atualizarThumbar();
@@ -405,14 +407,34 @@ ipcMain.handle('api:search', (event, { type, query }) =>
   apiCall('/search', { type, query })
 );
 
-ipcMain.handle('api:download', (event, { type, musicId, createZip = false }) =>
-  apiCall('/download', {
+// Álbuns que o usuário mandou baixar como álbum (diferente dos álbuns "distribuídos" das faixas soltas)
+const albumsBaixadosArquivo = () => path.join(app.getPath('userData'), 'albuns-baixados.json');
+function albumsBaixadosLer() {
+  try {
+    const a = JSON.parse(fs.readFileSync(albumsBaixadosArquivo(), 'utf8'));
+    return Array.isArray(a) ? a.map(String) : [];
+  } catch (e) { return []; }
+}
+function albumsBaixadosMarcar(id) {
+  try {
+    const l = albumsBaixadosLer();
+    const sid = String(id);
+    if (l.includes(sid)) return;
+    l.push(sid);
+    fs.writeFileSync(albumsBaixadosArquivo(), JSON.stringify(l));
+  } catch (e) { /* silencioso */ }
+}
+
+ipcMain.handle('api:download', async (event, { type, musicId, createZip = false }) => {
+  const r = await apiCall('/download', {
     type,
     music_id: Number(musicId),
     add_to_playlist: false,
     create_zip: !!createZip
-  })
-);
+  });
+  if (r && r.ok && type === 'album') albumsBaixadosMarcar(musicId);
+  return r;
+});
 
 ipcMain.handle('api:playlist', (event, { url, createZip = false }) =>
   apiCall('/playlist/deezer', {
@@ -448,9 +470,15 @@ async function registrarTaskMeta(taskId, fid) {
   return null;
 }
 
+// Blindagem de 404: o objeto é criado dentro do app.whenReady (precisa do organizer/ensureOfflineId)
+let recuperacao404 = null;
+
 ipcMain.handle('api:queue', async () => {
   const q = await apiCall('/queue');
   if (q && q.ok && Array.isArray(q.data)) {
+    try {
+      if (recuperacao404) q.data = recuperacao404.processar(q.data);
+    } catch (e) { dlg.warn('recuperação 404: falhou ao processar a fila', e); }
     const m = taskMetaLer();
     q.data = q.data.map((t) => (m[String(t.id)] ? { ...t, meta: m[String(t.id)] } : t));
   }
@@ -1326,6 +1354,16 @@ ipcMain.handle('profile:albums', async (event, { index = 0, limit = 20, busca = 
   }
 });
 
+// Ids dos álbuns "de interesse": baixados como álbum e favoritados no Deezer
+ipcMain.handle('albums:interesse', async () => {
+  let favoritos = [];
+  try {
+    const d = await perfilAlbunsCarregar(false);
+    favoritos = d.itens.map((a) => a.id);
+  } catch (e) { /* sem sessão: só os baixados */ }
+  return { baixados: albumsBaixadosLer(), favoritos };
+});
+
 // ---- Favoritas do perfil -----------------------------------------------------
 const mapTrackGw = (t) => ({
   id: String(t.SNG_ID),
@@ -1462,9 +1500,50 @@ async function resolverLocais(ids) {
   return out;
 }
 
+
+// Comparação de faixas para achar "a mesma música" em outro ID.
+const MARCADORES_VERSAO = ['ao vivo', 'live', 'acustico', 'acoustic', 'instrumental', 'playback', 'remix'];
+function ajudantesBusca(titulo, versao, artista, dur) {
+  const norm = (x) => String(x || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  const base = (x) => norm(String(x || '').replace(/[(\[][^)\]]*[)\]]/g, ' ').replace(/\s-\s.*$/, ' '));
+  const marcas = (x) => {
+    const n = ` ${norm(x)} `;
+    const set = new Set();
+    for (const m of MARCADORES_VERSAO) if (n.includes(` ${m} `)) set.add(m === 'live' ? 'ao vivo' : m === 'acoustic' ? 'acustico' : m);
+    return set;
+  };
+  const igual = (a, b) => a.size === b.size && [...a].every((m) => b.has(m));
+  const completo = `${titulo} ${versao || ''}`;
+  const alvoBase = base(titulo);
+  const alvoMarcas = marcas(completo);
+  const alvoNorm = norm(completo);
+  const alvoArt = norm(artista);
+  return {
+    baseTitulo: alvoBase || titulo,
+    ranquear(lista, fidExcluir) {
+      return (lista || [])
+        .filter((c) => c && /^\d+$/.test(String(c.id)) && String(c.id) !== String(fidExcluir) && c.ok !== false)
+        .filter((c) => {
+          const cb = base(c.titulo) || base(c.tituloAlt);
+          if (!cb || cb !== alvoBase) return false;
+          const ca = norm(c.artista);
+          if (alvoArt && ca && !(ca === alvoArt || ca.includes(alvoArt) || alvoArt.includes(ca))) return false;
+          return igual(marcas(`${c.titulo} ${c.tituloAlt}`), alvoMarcas);
+        })
+        .map((c) => ({
+          c,
+          exato: norm(c.titulo) === alvoNorm || norm(c.tituloAlt) === alvoNorm ? 0 : 1,
+          d: dur && c.dur ? Math.abs(c.dur - dur) : 0
+        }))
+        .sort((a, b) => a.exato - b.exato || a.d - b.d)
+        .map((x) => x.c.id);
+    }
+  };
+}
+
 // Faixa indisponível no ID salvo (404): procura outra versão tocável da mesma música
 // 1) FALLBACK do gw (o ID que o próprio Deezer usa para tocar)  2) mesmo ISRC na API pública
-async function idsAlternativos(fid) {
+async function idsAlternativos(fid, hint = null) {
   const alts = [];
   const add = (x) => {
     const v = String((x && x.id) || x || '');
@@ -1494,33 +1573,50 @@ async function idsAlternativos(fid) {
       if (a.ok && a.data && a.data.id) add(a.data.id);
     }
   } catch (e) { /* segue */ }
-  // 3) relançamento com outro ISRC/álbum: mesmo título + artista (e versão) na busca pública
-  const norm = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-  if (!alts.length && titulo && artista) {
-    try {
-      const q = `artist:"${artista}" track:"${titulo}"`;
-      const s = await deezerPublic(`/search/track?q=${encodeURIComponent(q)}&limit=25`);
-      const lista = (s.ok && s.data && s.data.data) || [];
-      lista
-        .filter((x) => x && x.readable !== false && String(x.id) !== fid
-          && norm(x.title_short || x.title) === norm(titulo)
-          && norm(x.artist && x.artist.name) === norm(artista)
-          && norm(x.title_version) === norm(versao))
-        .sort((a, b) => Math.abs((a.duration || 0) - dur) - Math.abs((b.duration || 0) - dur))
-        .slice(0, 3)
-        .forEach(add);
-    } catch (e) { /* segue */ }
+  // sem dados do gw (faixa removida): usa o que a fila/meta souber (título/artista)
+  if ((!titulo || !artista) && hint) {
+    titulo = titulo || String(hint.title || '');
+    artista = artista || String(hint.artist || '');
   }
-  // 4) mesma busca que a tela de pesquisa do app usa (servidor): acha versões que a API pública não lista
+  // 3) mesma música em outro ID: busca pública + busca do servidor (a que a tela de pesquisa usa).
+  //    Compara título COMPLETO (com "(Ao Vivo)" etc.), tolerando o gw e a API pública
+  //    separarem título/versão de jeitos diferentes. Testa várias consultas, da exata à frouxa.
   if (!alts.length && titulo && artista) {
-    try {
-      const s = await apiCall('/search', { type: 'track', query: `${artista} ${titulo}` });
-      const lista = (s.ok && Array.isArray(s.data) && s.data) || [];
-      lista
-        .filter((x) => x && String(x.id) !== fid && norm(x.title) === norm(titulo) && norm(x.artist) === norm(artista))
-        .slice(0, 3)
-        .forEach(add);
-    } catch (e) { dlg.warn(`${fid} busca do servidor falhou`, e); }
+    const aj = ajudantesBusca(titulo, versao, artista, dur);
+    const acrescentar = (lista) => aj.ranquear(lista, fid).slice(0, 4).forEach(add);
+    const consultas = [
+      `artist:"${artista.replace(/"/g, '')}" track:"${titulo.replace(/"/g, '')}"`,
+      `${artista} ${titulo}`,
+      `${aj.baseTitulo} ${artista}`
+    ];
+    for (const q of consultas) {
+      if (alts.length) break;
+      try {
+        const s = await deezerPublic(`/search/track?q=${encodeURIComponent(q)}&limit=50`);
+        acrescentar(((s.ok && s.data && s.data.data) || []).map((x) => ({
+          id: x.id,
+          titulo: `${x.title_short || x.title || ''} ${x.title_version || ''}`,
+          tituloAlt: x.title || '',
+          artista: (x.artist && x.artist.name) || '',
+          dur: x.duration,
+          ok: x.readable !== false
+        })));
+      } catch (e) { dlg.warn(`${fid} busca pública falhou`, e); }
+    }
+    for (const q of [`${artista} ${titulo}`, titulo]) {
+      if (alts.length) break;
+      try {
+        const s = await apiCall('/search', { type: 'track', query: q });
+        acrescentar(((s.ok && Array.isArray(s.data) && s.data) || []).map((x) => ({
+          id: x.id,
+          titulo: String(x.title || ''),
+          tituloAlt: String(x.title || ''),
+          artista: typeof x.artist === 'string' ? x.artist : (x.artist && x.artist.name) || '',
+          dur: Number(x.duration) || 0,
+          ok: true
+        })));
+      } catch (e) { dlg.warn(`${fid} busca do servidor falhou`, e); }
+    }
   }
   dlg.info(`${fid} alternativas p/ "${artista} - ${titulo}" (isrc ${isrc || '-'}): ${alts.length ? alts.join(', ') : 'nenhuma'}`);
   return alts;
@@ -1771,7 +1867,7 @@ function createWindow() {
 
 
 app.whenReady().then(() => {
-  if (process.platform === 'win32') app.setAppUserModelId('com.local.deezerplayer');
+  if (process.platform === 'win32') app.setAppUserModelId('com.local.deezerplayer.v2');
   createSplash();
   splashSet(5, "Iniciando…");
 
@@ -1819,10 +1915,22 @@ app.whenReady().then(() => {
     });
   }
 
+  // Trava simples: executa uma função por vez (escritas em arquivo não podem correr em paralelo)
+  const criarLock = () => {
+    let p = Promise.resolve();
+    return (fn) => {
+      const r = p.then(fn, fn);
+      p = r.catch(() => { });
+      return r;
+    };
+  };
+  const lockAlbum = criarLock();
+  const lockFavs = criarLock();
+
   async function waitTaskDone(taskId, timeoutMs = 5 * 60 * 1000) {
     const fim = Date.now() + timeoutMs;
     while (Date.now() < fim) {
-      await new Promise((r) => setTimeout(r, 1000));
+      await new Promise((r) => setTimeout(r, 400));
       const q = await apiCall('/queue');
       if (!q.ok) continue;
       const t = (q.data || []).find((x) => String(x.id) === String(taskId));
@@ -1926,6 +2034,7 @@ app.whenReady().then(() => {
       create_zip: false
     });
     if (!r.ok) { dlg.error(`${fid} /download recusado: ${r.error}`); return { ok: false, error: r.error }; }
+    if (recuperacao404) recuperacao404.marcarInterna(r.data.task_id);
 
     const meta = await registrarTaskMeta(r.data.task_id, fid);
     const t0 = Date.now();
@@ -1953,12 +2062,12 @@ app.whenReady().then(() => {
           `https://api.deezer.com/album/${albumId}/tracks?limit=100`
         ).then((r) => r.json());
         if (albumTracks && albumTracks.data && albumTracks.data.length) {
-          await organizer.registrarAlbum({
+          await lockAlbum(() => organizer.registrarAlbum({
             id: albumId,
             title: albumTitle,
             artist: albumArtist,
             trackIds: albumTracks.data.map((t) => t.id)
-          });
+          }));
         }
       }
     } catch (e) {
@@ -1967,6 +2076,131 @@ app.whenReady().then(() => {
 
     return { ok: true, id: fid };
   }
+
+  // ===== Blindagem contra 404 (faixa retirada / ID morto) =====
+  // Olha a fila (a UI consulta a cada 1-4s). Tarefa que falhou com "404 ... /track/ID":
+  //   1) já está no disco por outro ID?  2) procura versão alternativa (gw FALLBACK, ISRC, busca)
+  //   3) baixa a alternativa  4) se nada existir, marca "Indisponível" com mensagem clara.
+  // Segurança: fila serial, limite de tempo por faixa, tarefas internas ignoradas (sem loop),
+  // resultado guardado em disco e try/catch em todas as etapas.
+  const REC_ARQ = path.join(app.getPath('userData'), 'dl-recuperadas.json');
+  const REC_TIMEOUT = 10 * 60 * 1000;      // teto por faixa
+  const REC_TTL_INDISP = 6 * 3600 * 1000;  // não reprocessa indisponível por 6h
+  const REC_TTL_FALHA = 5 * 60 * 1000;     // erro transitório: tenta de novo após 5 min
+  const REC_MAX_FILA = 300;
+  const recPorFaixa = (() => { try { return JSON.parse(fs.readFileSync(REC_ARQ, 'utf8')) || {}; } catch (e) { return {}; } })();
+  const recPorTarefa = new Map(); // taskId -> { fid, estado, alt?, erro? }
+  const recFila = [];
+  const recNaFila = new Set();
+  const recInternas = new Set();
+  let recRodando = false;
+
+  const recSalvar = () => {
+    try {
+      const chaves = Object.keys(recPorFaixa);
+      if (chaves.length > 2000) chaves.slice(0, chaves.length - 2000).forEach((k) => delete recPorFaixa[k]);
+      fs.writeFileSync(REC_ARQ, JSON.stringify(recPorFaixa));
+    } catch (e) { dlg.warn('recuperação 404: não consegui salvar o estado', e); }
+  };
+
+  const recFaixaDaTarefa = (t) => {
+    const exc = String(t.exception || '');
+    if (!/404|not\s*found/i.test(exc)) return '';
+    let m = /\/track\/(\d+)/.exec(exc);
+    if (!m) m = /track_id['"]?\s*:\s*(\d+)/.exec(String(t.args || ''));
+    return m ? m[1] : '';
+  };
+
+  async function recProcessarFaixa(fid, taskId) {
+    const sess = await checarSessao();
+    if (sess === 'expired') return { estado: 'falhou', erro: 'sessão do Deezer expirada' };
+
+    const loc = (await resolverLocais([fid]))[fid];
+    if (loc) return { estado: 'ok', alt: loc };
+
+    const meta = taskMetaLer()[String(taskId)];
+    const alts = await idsAlternativos(fid, meta ? { title: meta.title, artist: meta.artist } : null);
+    for (const alt of alts.slice(0, 5)) {
+      const ra = await ensureOfflineId(alt);
+      if (ra.ok) { altSalvar(fid, alt); indispLimpar(fid); return { estado: 'ok', alt }; }
+      if (ra.error === 'sessao-expirada') return { estado: 'falhou', erro: 'sessão do Deezer expirada' };
+      dlg.warn(`${fid} alternativa ${alt} falhou: ${ra.error}`);
+    }
+    indispMarcar(fid);
+    return { estado: 'indisp' };
+  }
+
+  async function recRodar() {
+    if (recRodando) return;
+    recRodando = true;
+    try {
+      while (recFila.length) {
+        const { fid, taskId } = recFila.shift();
+        let res;
+        try {
+          res = await Promise.race([
+            recProcessarFaixa(fid, taskId),
+            new Promise((r) => setTimeout(() => r({ estado: 'falhou', erro: 'tempo esgotado procurando alternativa' }), REC_TIMEOUT))
+          ]);
+        } catch (e) {
+          dlg.error(`${fid} recuperação 404 lançou erro`, e);
+          res = { estado: 'falhou', erro: String((e && e.message) || e) };
+        }
+        recNaFila.delete(fid);
+        recPorFaixa[fid] = { ...res, em: Date.now() };
+        for (const [tid, st] of recPorTarefa) if (st.fid === fid) recPorTarefa.set(tid, { fid, ...res });
+        recSalvar();
+        dlg.info(`${fid} recuperação 404: ${res.estado}${res.alt ? ' via ' + res.alt : ''}${res.erro ? ' (' + res.erro + ')' : ''}`);
+      }
+    } finally {
+      recRodando = false;
+      if (recFila.length) setTimeout(() => recRodar().catch(() => { }), 500);
+    }
+  }
+
+  recuperacao404 = {
+    marcarInterna: (taskId) => { recInternas.add(String(taskId)); },
+    // Recebe a fila do servidor, agenda o que falhou com 404 e devolve a fila com o estado ajustado
+    processar(tarefas) {
+      const agora = Date.now();
+      return tarefas.map((t) => {
+        const tid = String(t.id);
+        if (t.state !== 'failed' || recInternas.has(tid)) return t;
+        const fid = recFaixaDaTarefa(t);
+        if (!fid) return t;
+
+        let st = recPorTarefa.get(tid);
+        if (!st) {
+          const antes = recPorFaixa[fid];
+          const valido = antes && ((antes.estado === 'ok' && organizerRef && organizerRef.idsOffline().map(String).includes(String(antes.alt)))
+            || (antes.estado === 'indisp' && agora - antes.em < REC_TTL_INDISP)
+            || (antes.estado === 'falhou' && agora - antes.em < REC_TTL_FALHA));
+          if (valido) {
+            st = { fid, estado: antes.estado, alt: antes.alt, erro: antes.erro };
+          } else {
+            st = { fid, estado: 'buscando' };
+            if (!recNaFila.has(fid) && recFila.length < REC_MAX_FILA) {
+              recNaFila.add(fid);
+              recFila.push({ fid, taskId: tid });
+              recRodar().catch((e) => dlg.error('recuperação 404: loop falhou', e));
+            }
+          }
+          recPorTarefa.set(tid, st);
+        }
+
+        if (st.estado === 'buscando') {
+          return { ...t, state: 'active', exception: '', progress: [0, 0], result: 'None' };
+        }
+        if (st.estado === 'ok') {
+          return { ...t, state: 'mission accomplished', exception: '', result: `'Recuperada por outra versão (ID ${st.alt})'` };
+        }
+        if (st.estado === 'indisp') {
+          return { ...t, exception: 'Faixa indisponível no Deezer (retirada ou bloqueada no seu país). Nenhuma versão alternativa encontrada.' };
+        }
+        return { ...t, exception: `${t.exception} · recuperação automática falhou: ${st.erro || 'erro desconhecido'}` };
+      });
+    }
+  };
 
   // ===== Favoritos =====
   ipcMain.handle('favorites:list', () => organizer.favsList());
@@ -1977,7 +2211,7 @@ app.whenReady().then(() => {
     const eo = await ensureOffline(fid);
     if (!eo.ok) { dlg.warn(`favoritos: ${fid} NÃO adicionada: ${eo.error}`); return eo; }
     const realId = eo.id || fid;
-    const rf = await organizer.favsAdd(realId);
+    const rf = await lockFavs(() => organizer.favsAdd(realId));
     dlg.info(`favoritos: ${fid} -> ${realId} ${rf && rf.ok ? (rf.jaExistia ? '(já estava em Mais queridas)' : 'adicionada em Mais queridas') : 'FALHOU: ' + (rf && rf.error)}`);
     return { ...rf, id: realId };
   });

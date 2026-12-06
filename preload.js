@@ -42,6 +42,7 @@ contextBridge.exposeInMainWorld('api', {
   // ===== Miniatura da barra de tarefas (botões de mídia) =====
   onPlayerCmd: (cb) => ipcRenderer.on('player:cmd', (e, c) => cb(c)),
   playerEstado: (tocando) => ipcRenderer.send('player:estado', !!tocando),
+  playerCapa: (url) => ipcRenderer.send('player:capa', String(url || '')),
 
   // ===== Servidor local (deezer-downloader) =====
   search: (type, query) => ipcRenderer.invoke('api:search', { type, query }),
@@ -63,6 +64,7 @@ contextBridge.exposeInMainWorld('api', {
 
   // ===== Biblioteca =====
   biblioteca: () => ipcRenderer.invoke('library:get'),
+  albumsInteresse: () => ipcRenderer.invoke('albums:interesse'),
   faixas: (rel) => ipcRenderer.invoke('library:tracks', rel),
   libraryIds: () => ipcRenderer.invoke('library:ids'),
   libraryPath: (id) => ipcRenderer.invoke('library:path', id),

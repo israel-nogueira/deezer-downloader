@@ -1,9 +1,27 @@
 {
-  "name": "deezer-player",
+  "name": "offtune",
   "version": "1.0.0",
   "description": "Painel desktop para o kmille2/deezer-downloader (Python nativo, sem Docker).",
   "productName": "Deezer Offline",
   "main": "main.js",
+  "bin": {
+    "offtune": "bin/offtune.js"
+  },
+  "files": [
+    "bin/",
+    "main.js",
+    "preload.js",
+    "server.js",
+    "organizer.js",
+    "logger.js",
+    "thumbnail.js",
+    "renderer/",
+    "resources/server/",
+    "README.md"
+  ],
+  "os": [
+    "win32"
+  ],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
@@ -17,13 +35,14 @@
     "dist": "electron-builder"
   },
   "keywords": [],
-  "devDependencies": {
+  "dependencies": {
     "electron": "^45.0.0",
+    "koffi": "^2.9.0"
+  },
+  "devDependencies": {
     "electron-builder": "^26.4.1",
     "split.js": "^1.6.5"
   },
-
-
   "build": {
     "appId": "com.local.deezerplayer",
     "productName": "Deezer Offline",
@@ -35,6 +54,8 @@
       "preload.js",
       "server.js",
       "organizer.js",
+      "logger.js",
+      "thumbnail.js",
       "renderer/**/*",
       "package.json"
     ],
