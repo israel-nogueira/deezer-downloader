@@ -670,6 +670,12 @@
 			color: #000;
 		}
 
+		.tag.s-proc {
+			background: transparent;
+			color: var(--acc);
+			box-shadow: inset 0 0 0 1px var(--acc);
+		}
+
 		.tag.s-ok {
 			background: #1db954;
 			color: #000;
@@ -1638,6 +1644,15 @@
 			background: #3ddc84;
 		}
 
+		.dl-item.proc .bar i {
+			width: 100% !important;
+			animation: favq-pulse 1.1s ease-in-out infinite alternate;
+		}
+
+		.dl-item.proc .dl-pct {
+			visibility: hidden;
+		}
+
 		.dl-item.err .bar i {
 			background: #ff4d6d;
 		}
@@ -1878,6 +1893,139 @@
 			width: 6px;
 			height: 6px;
 			opacity: 1;
+		}
+
+		/* Fila de reprodução (app grande) */
+		.fila-panel {
+			position: fixed;
+			right: 12px;
+			bottom: 96px;
+			width: 380px;
+			max-width: calc(100vw - 24px);
+			max-height: min(60vh, 520px);
+			display: none;
+			flex-direction: column;
+			background: var(--panel);
+			border: 1px solid var(--line);
+			border-radius: 10px;
+			box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+			z-index: 60;
+			overflow: hidden;
+		}
+
+		.fila-panel.on {
+			display: flex;
+			animation: fila-sobe 0.18s ease-out;
+		}
+
+		body.modo-mini .fila-panel {
+			display: none !important;
+		}
+
+		@keyframes fila-sobe {
+			from { transform: translateY(12px); opacity: 0; }
+			to { transform: translateY(0); opacity: 1; }
+		}
+
+		.fila-panel .fp-head {
+			display: flex;
+			align-items: center;
+			gap: 8px;
+			padding: 10px 12px;
+			border-bottom: 1px solid var(--line);
+		}
+
+		.fila-panel .fp-head b {
+			flex: 1;
+			font-size: 14px;
+		}
+
+		.fila-panel .fp-count {
+			font-size: 11px;
+			color: var(--mut);
+		}
+
+		.fila-panel .fp-body {
+			overflow-y: auto;
+			padding: 4px;
+		}
+
+		.fila-panel .fp-sec {
+			padding: 10px 8px 4px;
+			font-size: 11px;
+			letter-spacing: 0.04em;
+			text-transform: uppercase;
+			color: var(--mut);
+		}
+
+		.fila-panel .ml-item {
+			display: flex;
+			align-items: center;
+			gap: 10px;
+			padding: 6px 8px;
+			border-radius: 6px;
+			cursor: pointer;
+		}
+
+		.fila-panel .ml-item:hover,
+		.fila-panel .ml-item.on {
+			background: var(--panel2);
+		}
+
+		.fila-panel .ml-item.on .ml-meta b,
+		.fila-panel .ml-item.on .ml-n {
+			color: var(--acc);
+		}
+
+		.fila-panel .ml-n {
+			width: 22px;
+			flex: none;
+			text-align: right;
+			font-size: 11px;
+			color: var(--mut);
+			font-variant-numeric: tabular-nums;
+		}
+
+		.fila-panel .ml-cv {
+			width: 36px;
+			height: 36px;
+			border-radius: 4px;
+			flex: none;
+			background: var(--panel2) center/cover;
+		}
+
+		.fila-panel .ml-meta {
+			min-width: 0;
+			flex: 1;
+		}
+
+		.fila-panel .ml-meta b,
+		.fila-panel .ml-meta small {
+			display: block;
+			white-space: nowrap;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			line-height: 1.25;
+		}
+
+		.fila-panel .ml-meta b {
+			font-size: 13px;
+		}
+
+		.fila-panel .ml-meta small {
+			font-size: 11px;
+			color: var(--mut);
+		}
+
+		.fila-panel .ml-vazio {
+			padding: 16px;
+			text-align: center;
+			font-size: 12px;
+			color: var(--mut);
+		}
+
+		#b-fila.on {
+			color: var(--acc);
 		}
 
 		/* Lista de próximas (mini) */
@@ -2486,69 +2634,30 @@
 					<h2>Playlists</h2>
 					<button type="button" class="btn-ghost" data-refresh="playlists">↻ Atualizar</button>
 					<button type="button" class="dl" id="pl-nova">+ Nova playlist</button>
+					<button type="button" class="dl" id="on-pl-tudo" style="margin-left: auto"><svg class="i sm"><use href="#i-download" /></svg>Baixar todas</button>
 				</div>
 
-				<div class="tabs" id="pl-tabs">
-					<button type="button" class="tab on" data-tab="local" id="pl-tab-local">Local</button>
-					<button type="button" class="tab" data-tab="online" id="pl-tab-online">Online (…)</button>
-				</div>
-
-				<div class="tab-panel on" id="pl-panel-local">
-					<div class="filtro-linha">
+				<div class="filtro-linha">
 					<div class="search">
-						<svg class="i sm">
-							<use href="#i-search" />
-						</svg>
+						<svg class="i sm"><use href="#i-search" /></svg>
 						<input id="pl-filtro" type="search" placeholder="Filtrar playlists..." autocomplete="off" />
 					</div>
 					<span class="contagem" id="pl-contagem"></span>
+					<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--mut);cursor:pointer;user-select:none;white-space:nowrap;"><input type="checkbox" class="chk-offline" /> Mostrar apenas offline</label>
 				</div>
 				<table class="tracks" id="t-playlists">
 					<thead>
 						<tr>
 							<th data-sort="text">Nome</th>
+							<th style="width: 120px">Origem</th>
 							<th style="width: 90px" data-sort="num">Músicas</th>
 							<th style="width: 170px" data-sort="date">Criada em</th>
 							<th style="width: 170px" data-sort="date">Última escutada</th>
-							<th style="width: 56px"></th>
+							<th style="width: 150px"></th>
 						</tr>
 					</thead>
 					<tbody id="t-playlists-body"></tbody>
 				</table>
-				</div>
-
-				<div class="tab-panel" id="pl-panel-online">
-					<div class="filtro-linha">
-						<div class="search">
-							<svg class="i sm"><use href="#i-search" /></svg>
-							<input id="on-pl-busca" type="search" placeholder="Filtrar playlists..." autocomplete="off" />
-						</div>
-						<span class="contagem" id="on-pl-busca-ct"></span>
-					</div>
-					<div class="sec-h">
-						<span id="on-pl-contagem" style="color: var(--mut); font-size: 12px"></span>
-						<select id="on-pl-filtro" class="on-select">
-							<option value="todas">Todas</option>
-							<option value="minhas">Criadas por mim</option>
-							<option value="seguindo">Que eu sigo</option>
-						</select>
-						<button type="button" class="dl" id="on-pl-tudo" style="margin-left: auto"><svg class="i sm"><use href="#i-download" /></svg>Baixar todas</button>
-					</div>
-					<table class="tracks">
-						<thead>
-							<tr>
-								<th>Playlist</th>
-								<th style="width: 110px">Origem</th>
-								<th style="width: 80px">Faixas</th>
-								<th style="width: 170px"></th>
-							</tr>
-						</thead>
-						<tbody id="t-online-pl"></tbody>
-					</table>
-					<div style="margin: 12px 0 28px">
-						<button type="button" class="btn-ghost" id="on-pl-mais" style="display: none">Carregar mais</button>
-					</div>
-				</div>
 			</section>
 
 			<!-- VIEW: Álbuns -->
@@ -2557,39 +2666,17 @@
 					<h2>Álbuns</h2>
 					<button type="button" class="btn-ghost" data-refresh="albums">↻ Atualizar</button>
 				</div>
-				<div class="tabs" id="al-tabs">
-					<button type="button" class="tab on" data-tab="local" id="al-tab-local">Local</button>
-					<button type="button" class="tab" data-tab="online" id="al-tab-online">Online (…)</button>
+				<div class="filtro-linha">
+					<div class="search">
+						<svg class="i sm"><use href="#i-search" /></svg>
+						<input id="al-filtro" type="search" placeholder="Filtrar álbuns..." autocomplete="off" />
+					</div>
+					<span class="contagem" id="al-contagem"></span>
+					<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--mut);cursor:pointer;user-select:none;white-space:nowrap;"><input type="checkbox" id="al-f-local" /> Local</label>
+					<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--mut);cursor:pointer;user-select:none;white-space:nowrap;"><input type="checkbox" id="al-f-online" /> Online</label>
+					<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--mut);cursor:pointer;user-select:none;white-space:nowrap;"><input type="checkbox" id="al-f-faixas" /> Álbuns das faixas</label>
 				</div>
-
-				<div class="tab-panel on" id="al-panel-local">
-					<div class="filtro-linha">
-						<div class="search">
-							<svg class="i sm"><use href="#i-search" /></svg>
-							<input id="al-filtro" type="search" placeholder="Filtrar álbuns..." autocomplete="off" />
-						</div>
-						<span class="contagem" id="al-contagem"></span>
-						<label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--mut);cursor:pointer;user-select:none;white-space:nowrap;"><input type="checkbox" id="al-todos" /> Mostrar todos (inclui álbuns das faixas)</label>
-					</div>
-					<div class="grid" id="g-lib-albums"></div>
-				</div>
-
-				<div class="tab-panel" id="al-panel-online">
-					<div class="filtro-linha">
-						<div class="search">
-							<svg class="i sm"><use href="#i-search" /></svg>
-							<input id="on-al-busca" type="search" placeholder="Filtrar álbuns..." autocomplete="off" />
-						</div>
-						<span class="contagem" id="on-al-busca-ct"></span>
-					</div>
-					<div class="sec-h">
-						<span id="on-al-contagem" style="color: var(--mut); font-size: 12px"></span>
-					</div>
-					<div class="grid" id="g-online-albums"></div>
-					<div style="margin: 12px 0 28px">
-						<button type="button" class="btn-ghost" id="on-al-mais" style="display: none">Carregar mais</button>
-					</div>
-				</div>
+				<div class="grid" id="g-lib-albums"></div>
 			</section>
 
 			<!-- VIEW: Artistas -->
@@ -2922,6 +3009,11 @@
 		</div>
 
 		<div class="right">
+			<button class="ibtn" id="b-fila" data-tip="Fila de reprodução">
+				<svg class="i">
+					<use href="#i-list" />
+				</svg>
+			</button>
 			<button class="ibtn" id="b-mute" data-tip="Mudo">
 				<svg class="i">
 					<use id="u-vol" href="#i-vol" />
@@ -2930,6 +3022,19 @@
 			<input type="range" id="vol" min="0" max="100" value="70" />
 		</div>
 	</footer>
+
+	<div class="fila-panel" id="fila-panel">
+		<div class="fp-head">
+			<b>Fila de reprodução</b>
+			<span class="fp-count" id="fp-count"></span>
+			<button class="ibtn" id="fp-close" data-tip="Fechar">
+				<svg class="i sm">
+					<use href="#i-x" />
+				</svg>
+			</button>
+		</div>
+		<div class="fp-body" id="fp-body"></div>
+	</div>
 
 	<!-- ==========================================================================
          05. MINI PLAYER (modo compactado)
@@ -3076,4 +3181,4 @@
 	<script src="./index.js"></script>
 </body>
 
-</html>
+</html>

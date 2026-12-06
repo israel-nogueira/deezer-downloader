@@ -67,6 +67,7 @@ contextBridge.exposeInMainWorld('api', {
   albumsInteresse: () => ipcRenderer.invoke('albums:interesse'),
   faixas: (rel) => ipcRenderer.invoke('library:tracks', rel),
   libraryIds: () => ipcRenderer.invoke('library:ids'),
+  libraryTasks: () => ipcRenderer.invoke('library:tasks'),
   libraryPath: (id) => ipcRenderer.invoke('library:path', id),
   libraryFsPath: (opts) => ipcRenderer.invoke('library:fsPath', opts),
   libraryArtist: (nome) => ipcRenderer.invoke('library:artist', nome),

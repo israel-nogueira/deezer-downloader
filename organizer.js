@@ -203,20 +203,28 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
   };
 
   const garantirCapaArtista = async (artistId, artistaNome) => {
-    if (!artistId || !artistaNome) return;
+    if (!artistId || !artistaNome) return false;
     const base = getBasePath();
-    if (!base) return;
+    if (!base) return false;
     const chave = `artist:${artistId}`;
     const covers = readCovers();
-    if (covers[chave] && fs.existsSync(path.join(base, covers[chave]))) return;
+    if (covers[chave] && fs.existsSync(path.join(base, covers[chave]))) return true;
 
     const info = await deezerGet(`https://api.deezer.com/artist/${artistId}`);
-    if (!info || !info.picture_big) return;
+    if (!info) { log.warn(`organizer: avatar de "${artistaNome}" (${artistId}): API do Deezer não respondeu`); return false; }
+    // Sem foto, o Deezer devolve uma URL com o hash vazio (".../images/artist//...")
+    const url = info.picture_xl || info.picture_big || info.picture_medium || '';
+    if (!url || /\/images\/artist\/\//.test(url)) {
+      log.warn(`organizer: avatar de "${artistaNome}" (${artistId}): artista sem foto no Deezer`);
+      return false;
+    }
 
     const artista = safeName(artistaNome);
     const rel = path.join('Artistas', artista, '.artist.jpg');
-    const ok = await baixarImagem(info.picture_big, path.join(base, rel));
-    if (ok) registrarCapa(chave, rel);
+    const ok = await baixarImagem(url, path.join(base, rel));
+    if (!ok) { log.warn(`organizer: avatar de "${artistaNome}" (${artistId}): falha ao baixar ${url}`); return false; }
+    registrarCapa(chave, rel);
+    return true;
   };
 
   const garantirCapaPlaylist = async (playlistId, titulo) => {
@@ -2018,7 +2026,69 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
       if (partes[1].toLowerCase() !== nomeNorm) continue;
       return m[1];
     }
+    // sem avatar registrado: tenta o artistId guardado no índice das faixas
+    try {
+      const { tracks } = readIndex();
+      for (const v of Object.values(tracks)) {
+        if (!v || typeof v !== 'object' || !v.artistId) continue;
+        const partes = String(v.rel || '').replace(/\\/g, '/').split('/');
+        if (partes[0] === 'Artistas' && (partes[1] || '').toLowerCase() === nomeNorm) return String(v.artistId);
+      }
+    } catch (e) { /* segue */ }
     return '';
+  };
+
+  // Capa de álbum da pasta do artista, usada só para exibir enquanto não há avatar
+  const capaFallbackArtista = (nome) => {
+    const base = getBasePath();
+    if (!base) return '';
+    try {
+      const dir = path.join(base, 'Artistas', safeName(nome), '.covers');
+      const img = fs.readdirSync(dir).find((f) => /\.(jpe?g|png|webp)$/i.test(f));
+      return img ? pathToFileURL(path.join(dir, img)).href : '';
+    } catch (e) {
+      return '';
+    }
+  };
+
+  const temAvatar = (nome) => {
+    const base = getBasePath();
+    return !!base && fs.existsSync(path.join(base, 'Artistas', safeName(nome), '.artist.jpg'));
+  };
+
+  // Procura o artista pelo nome quando não se sabe o id
+  const buscarIdArtista = async (nome) => {
+    const json = await deezerGet(`https://api.deezer.com/search/artist?q=${encodeURIComponent(nome)}&limit=10`);
+    const alvo = norm(nome);
+    const achado = json && json.data && json.data.find((a) => norm(a.name) === alvo);
+    return achado ? String(achado.id) : '';
+  };
+
+  // Tenta baixar o avatar dos artistas que ainda não têm (1 passada por sessão, em segundo plano)
+  const avatarTentados = new Set();
+  let reparandoAvatares = false;
+  const repararAvatares = async () => {
+    if (reparandoAvatares) return;
+    reparandoAvatares = true;
+    try {
+      const base = getBasePath();
+      if (!base) return;
+      const pastas = fs.readdirSync(path.join(base, 'Artistas'), { withFileTypes: true })
+        .filter((d) => d.isDirectory()).map((d) => d.name);
+      for (const nome of pastas) {
+        if (avatarTentados.has(nome) || temAvatar(nome)) continue;
+        avatarTentados.add(nome);
+        let id = idDoArtista(nome);
+        if (!id) id = await buscarIdArtista(nome);
+        if (!id) { log.warn(`organizer: avatar de "${nome}": artista não encontrado no Deezer`); continue; }
+        await garantirCapaArtista(id, nome);
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    } catch (e) {
+      log.warn('organizer: repararAvatares falhou', e);
+    } finally {
+      reparandoAvatares = false;
+    }
   };
 
   // ==========================================================================
@@ -2051,7 +2121,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
         try {
           faixas = fs.readdirSync(path.join(base, 'Artistas', it.name)).filter((f) => AUDIO.test(f)).length;
         } catch (e) { }
-        if (faixas) artists.push({ name: it.name, faixas, artistId: idDoArtista(it.name) });
+        if (faixas) artists.push({ name: it.name, faixas, artistId: idDoArtista(it.name), capa: capaFallbackArtista(it.name) });
       }
     } catch (e) { }
     artists.sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
@@ -2076,6 +2146,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
       }))
       .sort((a, b) => a.title.localeCompare(b.title, "pt-BR"));
 
+    repararAvatares().catch(() => { });
     return { artists, albums, playlists };
   };
 
@@ -2278,7 +2349,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
       return { ok: false, error: 'playlist incompleta' };
     return withPlaylists(() => {
       const list = readPlaylists().filter((p) => String(p.id) !== String(id));
-      list.push({ id: String(id), title, trackIds: trackIds.map(String) });
+      list.push({ id: String(id), title, trackIds: trackIds.map(String), desde: Date.now() });
       writePlaylists(list);
       return { ok: true };
     });
@@ -2360,6 +2431,13 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
         fs.writeFileSync(path.join(folder, `${safeName(p.title)}.m3u8`), lines.join('\r\n') + '\r\n', 'utf8');
         log.log(`organizer: m3u8 da playlist "${p.title}" criado (${ok.length}/${p.trackIds.length} faixas)`);
 
+        // Fila ociosa entre uma faixa e outra não significa playlist pronta: mantém registrada
+        // (e reescreve o m3u8 nos próximos ciclos) até todas as faixas chegarem ou estourar o prazo
+        if (ok.length < p.trackIds.length && Date.now() - (p.desde || 0) < 30 * 60 * 1000) {
+          restantes.push(p);
+          continue;
+        }
+
         // pasta original do downloader sem áudio: remove o "00 *.m3u8" (aponta p/ arquivos que já foram movidos)
         try {
           const sub = path.join(folder, p.title);
@@ -2439,6 +2517,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
         title: p.title,
         faixas: p.faixas,
         rel: p.rel,
+        playlistId: idDaPlaylist(p.title),
         criada: m.criada || null,
         ultima: m.ultima || null
       };
@@ -3047,6 +3126,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     faixas,
     faixasArtista,
     idsOffline,
+    tasksProcessadas: () => readIndex().tasks.map(String),
     caminhoDe,
     playlistsList,
     playlistsComMeta,
@@ -3060,4 +3140,4 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     favsRemove,
     libraryCover
   };
-};
+};

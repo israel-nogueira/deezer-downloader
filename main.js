@@ -1956,6 +1956,7 @@ app.whenReady().then(() => {
   ipcMain.handle('library:get', () => organizer.biblioteca());
   ipcMain.handle('library:tracks', (event, rel) => organizer.faixas(rel));
   ipcMain.handle('library:ids', () => organizer.idsOffline());
+  ipcMain.handle('library:tasks', () => organizer.tasksProcessadas());
   ipcMain.handle('library:path', (event, id) => organizer.caminhoDe(id));
   ipcMain.handle('library:fsPath', (event, { id = '', url = '' } = {}) => {
     try {
