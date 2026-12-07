@@ -2256,7 +2256,9 @@
 			const m = dlMeta[String(t.id)] || t.meta;
 			return !!(m && m.id && favQ.todos.has(String(m.id)));
 		};
-		const todos = tasks.filter((t) => !dlHidden.has(String(t.id)) && !doLoteFavs(t)).reverse();
+		const visiveis = tasks.filter((t) => !dlHidden.has(String(t.id)) && !doLoteFavs(t));
+		const emAndamento = (t) => aguardaProc(t) || ["run", "queue"].includes(stateMap(t.state));
+		const todos = [...visiveis.filter(emAndamento), ...visiveis.filter((t) => !emAndamento(t)).reverse()];
 		const pager = document.getElementById("dl-pager");
 		if (!todos.length) {
 			list.innerHTML = favQ.itens.length ? "" : '<p style="color:var(--mut)">Nenhum download.</p>';
@@ -2415,8 +2417,16 @@
 			for (const [key, taskId] of Object.entries(jobs)) {
 				const [tipo] = key.split(":");
 				if (tipo !== "album" && tipo !== "playlist" && tipo !== "track") continue;
+				if (tipo === "playlist" && taskId && typeof taskId === "object") {
+					const stp = jobStatus(key);
+					if (stp === "proc") recarregarBibliotecaLeve();
+					if (stp === "done" && ultimoEstado.get(key) !== "done") algumDone = true;
+					ultimoEstado.set(key, stp);
+					continue;
+				}
 				if (typeof taskId !== "string" || taskId === "pending" || taskId === "error") continue;
 				const st = jobStatus(key);
+				if (tipo === "playlist" && st === "proc") recarregarBibliotecaLeve();
 				if (st === "done" && ultimoEstado.get(key) !== "done") {
 					if (tipo === "track") { faixaDone = true; aguardarIndice(key.split(":")[1]); }
 					else algumDone = true;
@@ -2904,11 +2914,10 @@
 		if (!t) {
 			const campo = tipo === "album" ? "album_id" : tipo === "playlist" ? "playlist_url" : "track_id";
 			const alvo = tipo === "playlist" ? String(id) : id;
-			const argsDec = dec(String(t.args || ""));
 			const re = new RegExp(campo + "['\"]?:\\s*['\"]?([^,}\\]]+)");
 			t = lastTasks
 				.filter((x) => {
-					const m = re.exec(argsDec);
+					const m = re.exec(dec(String(x.args || "")));
 					return m && String(m[1]).includes(String(alvo));
 				})
 				.pop();
@@ -2917,6 +2926,17 @@
 		const st = stateMap(t.state);
 		if (st === "done" && !tarefaProcessada(t)) return "proc";
 		return st;
+	}
+
+	// Playlist baixada já virou .m3u8 na biblioteca (o organizer cria depois que a fila esvazia)
+	const playlistLocalPronta = (id) =>
+		(playlistsState.todas || []).some((p) => String(p.playlistId) === String(id));
+
+	let bibliotecaTimer = 0;
+	function recarregarBibliotecaLeve() {
+		if (Date.now() - bibliotecaTimer < 5000) return;
+		bibliotecaTimer = Date.now();
+		carregarBiblioteca().then(() => { try { refreshSlots(); } catch (e) { } }).catch(() => { });
 	}
 
 	function jobStatus(key) {
@@ -2931,7 +2951,12 @@
 			const sts = j.tasks.map(([taskId, id]) => taskStatus(taskId, "track", id));
 			if (sts.some((s) => s === "run" || s === "queue")) return "run";
 			if (sts.some((s) => s === "proc")) return "proc";
-			return sts.every((s) => s === "err") ? "err" : "done";
+			if (sts.every((s) => s === "err")) return "err";
+			if (key.startsWith("playlist:") && !playlistLocalPronta(key.slice(9))) {
+				if (!procDesde.has(key)) procDesde.set(key, Date.now());
+				if (Date.now() - procDesde.get(key) < PROC_TIMEOUT) return "proc";
+			}
+			return "done";
 		}
 
 		const [tipo, id] = key.split(":");
@@ -3095,9 +3120,19 @@
 		jobs[key] = job;
 		refreshSlots();
 
+		const JANELA = 3; // faixas ativas ao mesmo tempo; as demais esperam na ordem da playlist
+		const ativasDoJob = () =>
+			job.tasks.filter(([taskId, id]) => {
+				const s = taskStatus(taskId, "track", id);
+				return s === "run" || s === "queue";
+			}).length;
+
 		let iniciadas = 0;
 		for (const t of faixas) {
 			if (offIds.has(String(t.id))) continue;
+			for (let espera = 0; job.tasks.length && ativasDoJob() >= JANELA && espera < 600; espera++) {
+				await new Promise((r) => setTimeout(r, 1000));
+			}
 			const fake = document.createElement("tr");
 			fake.dataset.id = String(t.id);
 			fake.dataset.type = "track";
@@ -3108,6 +3143,7 @@
 			if (ok && typeof taskId === "string" && taskId !== "pending" && taskId !== "error") {
 				job.tasks.push([taskId, String(t.id)]);
 				iniciadas++;
+				if (iniciadas === 1) { clearTimeout(pollTimer); pollQueue(); }
 			}
 		}
 		job.sending = false;
@@ -3197,7 +3233,7 @@
 			return false;
 		}
 
-		jobs[key] = res.data.task_id;
+		jobs[key] = String(res.data.task_id);
 		dlMeta[String(res.data.task_id)] = {
 			title: row.querySelector(".t-cv b").textContent,
 			artist: row.querySelector(".t-cv small").textContent,
