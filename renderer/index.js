@@ -1918,6 +1918,7 @@
 	// botões da miniatura da barra de tarefas (Windows)
 	if (backend.onPlayerCmd) {
 		backend.onPlayerCmd((cmd) => {
+			if (backend.log) backend.log("info", "thumbar: comando recebido no renderer: " + cmd);
 			if (cmd === "prev") step(-1);
 			else if (cmd === "next") step(1);
 			else if (cmd === "toggle") bPlay.click();

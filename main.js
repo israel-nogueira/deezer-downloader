@@ -388,6 +388,7 @@ function atualizarThumbar() {
   if (process.platform !== 'win32') return;
   if (!w || w.isDestroyed()) return;
   const enviar = (cmd) => {
+    tl.info('clique no botão da miniatura: ' + cmd);
     if (!w.isDestroyed()) w.webContents.send('player:cmd', cmd);
   };
   try {
@@ -413,8 +414,24 @@ ipcMain.on('player:estado', (event, tocando) => {
   atualizarThumbar();
 });
 
+const thumbHookados = new WeakSet();
+
 function ligarThumbar(win) {
   if (!win) return;
+  // DIAGNÓSTICO: loga se o Windows entrega o clique do botão da miniatura (WM_COMMAND / THBN_CLICKED)
+  if (process.platform === 'win32' && !thumbHookados.has(win)) {
+    thumbHookados.add(win);
+    try {
+      win.hookWindowMessage(0x0111, (wParam) => {
+        const wp = wParam.readUInt32LE(0);
+        if (((wp >>> 16) & 0xffff) === 0x1800) {
+          LOG.child('thumbar').info('Windows entregou o clique (THBN_CLICKED) id=' + (wp & 0xffff));
+        }
+      });
+    } catch (e) {
+      LOG.child('thumbar').warn('hookWindowMessage falhou: ' + e.message);
+    }
+  }
   // o botão da barra de tarefas só existe depois que a janela é exibida: repete algumas vezes
   const agendar = () => {
     atualizarThumbar();
@@ -2116,13 +2133,12 @@ function createWindow() {
 
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 
-  // DEBUG (só fora do app empacotado): F12 ou Ctrl+Shift+I abre o DevTools em janela separada
+  // DEBUG (só fora do app empacotado): F12 ou Ctrl+Shift+I abre o DevTools
   if (!app.isPackaged) {
     win.webContents.on('before-input-event', (event, input) => {
       if (input.type !== 'keyDown') return;
       if (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')) {
-        if (win.webContents.isDevToolsOpened()) win.webContents.closeDevTools();
-        else win.webContents.openDevTools({ mode: 'detach' });
+        win.webContents.toggleDevTools();
         event.preventDefault();
       }
     });
