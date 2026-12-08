@@ -403,6 +403,212 @@ async function apiCall(route, body) {
   }
 }
 
+// ===== Fila local persistente =====
+// Todo download entra primeiro nesta fila (salva em disco: fila-local.json) e só FILA_JANELA por vez
+// vão para o servidor Python. O renderer enxerga os ids da fila local ("lid"); o id real do servidor fica em `tid`.
+const FILA_JANELA = 3;
+const FILA_RETENCAO = 1500; // concluídas/erros mantidos em memória para a lista de Downloads
+const filaArquivo = () => path.join(app.getPath('userData'), 'fila-local.json');
+let filaItens = null;
+let filaSessao = 's' + Date.now(); // muda a cada servidor novo (ids de tarefa do servidor não valem entre processos)
+let filaSeq = 0;
+let filaGen = 0; // sobe ao cancelar: interrompe um despacho em andamento
+let filaTicking = false;
+let filaPausaAte = 0;
+
+function filaLer() {
+  if (filaItens) return filaItens;
+  filaItens = [];
+  try {
+    const j = JSON.parse(fs.readFileSync(filaArquivo(), 'utf8'));
+    if (Array.isArray(j)) {
+      for (const x of j) {
+        if (!x || !x.lid || !x.route || !x.body) continue;
+        // o que sobrou da última vez fica pendente até o usuário clicar em Retomar
+        filaItens.push({ lid: String(x.lid), route: x.route, body: x.body, state: 'wait', em: x.em || Date.now(), antigo: true });
+      }
+    }
+  } catch (e) { /* sem arquivo: fila vazia */ }
+  return filaItens;
+}
+
+function filaGravar() {
+  try {
+    const pend = (filaItens || [])
+      .filter((i) => i.state === 'wait' || i.state === 'run')
+      .map((i) => ({ lid: i.lid, route: i.route, body: i.body, em: i.em }));
+    fs.writeFileSync(filaArquivo(), JSON.stringify(pend));
+  } catch (e) { dlg.warn('fila: não salvou fila-local.json', e); }
+}
+
+function filaPodar() {
+  const itens = filaLer();
+  const fim = itens.filter((i) => i.state === 'done' || i.state === 'err');
+  if (fim.length <= FILA_RETENCAO) return;
+  const sair = new Set(fim.slice(0, fim.length - FILA_RETENCAO));
+  for (let k = itens.length - 1; k >= 0; k--) if (sair.has(itens[k])) itens.splice(k, 1);
+}
+
+function filaAdd(route, body) {
+  const itens = filaLer();
+  const chave = JSON.stringify(body);
+  const dup = itens.find((i) => (i.state === 'wait' || i.state === 'run') && i.route === route && JSON.stringify(i.body) === chave);
+  if (dup) {
+    if (dup.antigo) { dup.antigo = false; filaGravar(); }
+    return dup;
+  }
+  const it = { lid: 'L' + Date.now().toString(36) + (filaSeq++).toString(36), route, body, state: 'wait', em: Date.now(), antigo: false };
+  itens.push(it);
+  filaPodar();
+  filaGravar();
+  setTimeout(() => filaTick().catch(() => { }), 50);
+  return it;
+}
+
+// Sincroniza o estado dos itens em andamento com o servidor e despacha o que couber na janela
+async function filaTick(despachar = true) {
+  if (filaTicking) return;
+  filaTicking = true;
+  try {
+    const itens = filaLer();
+    if (!itens.some((i) => i.state === 'run' || (i.state === 'wait' && !i.antigo))) return;
+    if (Date.now() < filaPausaAte) return;
+    const gen = filaGen;
+    const q = await apiCall('/queue');
+    if (gen !== filaGen) return;
+    if (!q.ok || !Array.isArray(q.data)) return; // servidor fora: tenta de novo no próximo ciclo
+
+    const porTid = new Map(q.data.map((t) => [String(t.id), t]));
+    let mudou = false;
+    for (const i of itens) {
+      if (i.state !== 'run') continue;
+      const t = i.s === filaSessao ? porTid.get(String(i.tid)) : null;
+      if (!t) { i.state = 'wait'; i.tid = null; mudou = true; } // servidor reiniciou: volta para a fila
+      else if (t.state === 'mission accomplished') { i.state = 'done'; mudou = true; }
+      else if (t.state === 'failed') { i.state = 'err'; i.exc = t.exception || ''; mudou = true; }
+    }
+
+    if (despachar) {
+      let rodando = itens.filter((i) => i.state === 'run').length;
+      for (const i of itens) {
+        if (rodando >= FILA_JANELA) break;
+        if (i.state !== 'wait' || i.antigo) continue;
+        const r = await apiCall(i.route, i.body);
+        if (gen !== filaGen) return;
+        if (r.ok && r.data && r.data.task_id != null) {
+          i.state = 'run'; i.tid = String(r.data.task_id); i.s = filaSessao; rodando++; mudou = true;
+          continue;
+        }
+        const erro = String(r.error || '');
+        i.falhas = (i.falhas || 0) + 1;
+        if (/^HTTP 4/.test(erro) || (/^HTTP/.test(erro) && i.falhas >= 5)) {
+          i.state = 'err'; i.exc = erro; mudou = true;
+          continue;
+        }
+        filaPausaAte = Date.now() + 5000; // servidor/rede com problema: espera um pouco
+        break;
+      }
+    }
+    if (mudou) filaGravar();
+  } finally {
+    filaTicking = false;
+  }
+}
+setInterval(() => filaTick().catch(() => { }), 1500).unref();
+
+function filaAlvo(i) {
+  const b = i.body || {};
+  if (i.route === '/playlist/deezer') {
+    const mm = /playlist\/(\d+)/.exec(String(b.playlist_url || ''));
+    return { type: 'playlist', id: mm ? mm[1] : '' };
+  }
+  return { type: b.type || 'track', id: String(b.music_id || '') };
+}
+
+// Tarefa "de mentira" para o que ainda não foi ao servidor (o formato segue o que o renderer já entende)
+function filaSintetica(i, alvo) {
+  const campo = alvo.type === 'album' ? 'album_id' : alvo.type === 'playlist' ? 'playlist_url' : 'track_id';
+  const valor = alvo.type === 'playlist' ? `'${(i.body && i.body.playlist_url) || ''}'` : alvo.id;
+  return {
+    id: i.lid,
+    state: { wait: 'queued', run: 'active', done: 'mission accomplished', err: 'failed' }[i.state] || 'queued',
+    description: `Download ${alvo.type} ${alvo.id}`,
+    args: `{'${campo}': ${valor}}`,
+    result: i.state === 'done' ? 'OK' : '',
+    exception: i.state === 'err' ? (i.exc || 'falha no download') : '',
+    progress: [0, 0],
+    alvo
+  };
+}
+
+// Lista que o renderer vê: itens da fila local (com o id local) + tarefas do servidor que não são da fila
+function filaMesclar(tarefasServidor) {
+  const porTid = new Map(tarefasServidor.map((t) => [String(t.id), t]));
+  const usados = new Set();
+  const out = [];
+  for (const i of filaLer()) {
+    if (i.antigo) continue; // pendentes da última vez: só aparecem na barra até o Retomar
+    const alvo = filaAlvo(i);
+    const t = i.state !== 'wait' && i.s === filaSessao ? porTid.get(String(i.tid)) : null;
+    if (t) { usados.add(String(i.tid)); out.push({ ...t, id: i.lid, alvo }); }
+    else out.push(filaSintetica(i, alvo));
+  }
+  for (const t of tarefasServidor) if (!usados.has(String(t.id))) out.push(t);
+  return out;
+}
+
+// Chamado pelo server.js sempre que um processo novo do servidor fica pronto
+function filaAoSubirServidor() {
+  filaSessao = 's' + Date.now();
+}
+
+// Pendentes = itens de antes de fechar o app, esperando o Retomar (faixa que já está offline é descartada)
+function filaPendentes() {
+  const itens = filaLer();
+  const antigos = itens.filter((i) => i.antigo && i.state === 'wait');
+  if (!antigos.length) return 0;
+  const off = new Set(organizerRef ? organizerRef.idsOffline().map(String) : []);
+  let n = 0;
+  let mudou = false;
+  for (const i of antigos) {
+    const b = i.body || {};
+    if (i.route === '/download' && b.type === 'track' && off.has(String(b.music_id))) {
+      itens.splice(itens.indexOf(i), 1);
+      mudou = true;
+      continue;
+    }
+    n++;
+  }
+  if (mudou) filaGravar();
+  return n;
+}
+
+ipcMain.handle('fila:estado', () => ({ pendentes: filaPendentes() }));
+
+ipcMain.handle('fila:retomar', () => {
+  const n = filaPendentes();
+  for (const i of filaLer()) if (i.antigo) i.antigo = false;
+  filaGravar();
+  setTimeout(() => filaTick().catch(() => { }), 50);
+  return { ok: true, n };
+});
+
+// Cancelar: limpa a fila local e, se havia algo rodando, reinicia o servidor (único jeito de matar o que já está nele)
+ipcMain.handle('fila:cancelar', async () => {
+  const itens = filaLer();
+  const havia = itens.some((i) => i.state === 'run');
+  filaGen++;
+  itens.length = 0;
+  filaGravar();
+  if (!havia || !servidor) return { ok: true };
+  try {
+    const r = await servidor.restart();
+    return { ok: !r || r.ok !== false, error: r && r.error };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
 ipcMain.handle('api:search', (event, { type, query }) =>
   apiCall('/search', { type, query })
 );
@@ -425,24 +631,26 @@ function albumsBaixadosMarcar(id) {
   } catch (e) { /* silencioso */ }
 }
 
+// Entram na fila local (persistente); o id devolvido é o id local, que o renderer usa para acompanhar
 ipcMain.handle('api:download', async (event, { type, musicId, createZip = false }) => {
-  const r = await apiCall('/download', {
+  const it = filaAdd('/download', {
     type,
     music_id: Number(musicId),
     add_to_playlist: false,
     create_zip: !!createZip
   });
-  if (r && r.ok && type === 'album') albumsBaixadosMarcar(musicId);
-  return r;
+  if (type === 'album') albumsBaixadosMarcar(musicId);
+  return { ok: true, data: { task_id: it.lid } };
 });
 
-ipcMain.handle('api:playlist', (event, { url, createZip = false }) =>
-  apiCall('/playlist/deezer', {
+ipcMain.handle('api:playlist', (event, { url, createZip = false }) => {
+  const it = filaAdd('/playlist/deezer', {
     playlist_url: url,
     add_to_playlist: false,
     create_zip: !!createZip
-  })
-);
+  });
+  return { ok: true, data: { task_id: it.lid } };
+});
 
 // Metadados (faixa/artista/capa) das tarefas iniciadas pelo próprio main (favoritos, playlists...)
 let taskMeta = null;
@@ -479,6 +687,7 @@ ipcMain.handle('api:queue', async () => {
     try {
       if (recuperacao404) q.data = recuperacao404.processar(q.data);
     } catch (e) { dlg.warn('recuperação 404: falhou ao processar a fila', e); }
+    try { q.data = filaMesclar(q.data); } catch (e) { dlg.warn('fila: falhou ao mesclar a fila local', e); }
     const m = taskMetaLer();
     q.data = q.data.map((t) => (m[String(t.id)] ? { ...t, meta: m[String(t.id)] } : t));
   }
@@ -1873,6 +2082,7 @@ app.whenReady().then(() => {
 
   servidor = createServer({
     getBasePath,
+    onStart: filaAoSubirServidor,
     userDataDir: app.getPath('userData'),
     resourcesPath: app.isPackaged ? process.resourcesPath : path.join(__dirname, 'resources'),
     keychain: {
@@ -1955,6 +2165,31 @@ app.whenReady().then(() => {
 
   ipcMain.handle('library:get', () => organizer.biblioteca());
   ipcMain.handle('library:tracks', (event, rel) => organizer.faixas(rel));
+  ipcMain.handle('library:tracksBatch', (event, rels) => organizer.faixasLote(rels));
+  ipcMain.handle('system:resumo', async () => {
+    const r = await organizer.resumo();
+    let srv = null;
+    try { srv = await servidor.status(); } catch (e) { }
+    let pend = 0;
+    try { pend = filaPendentes(); } catch (e) { }
+    const mem = process.memoryUsage();
+    return {
+      ...r,
+      fila: { pendentes: pend },
+      servidor: srv ? { rodando: !!(srv.ready || srv.running), engine: srv.engine || '', porta: srv.port || null } : null,
+      app: {
+        versao: app.getVersion(),
+        electron: process.versions.electron,
+        chrome: process.versions.chrome,
+        node: process.versions.node,
+        plataforma: `${process.platform} ${process.arch}`,
+        dados: app.getPath('userData'),
+        log: LOG.arquivo(),
+        memoriaMB: Math.round(mem.rss / 1048576),
+        ativoSeg: Math.round(process.uptime()),
+      },
+    };
+  });
   ipcMain.handle('library:ids', () => organizer.idsOffline());
   ipcMain.handle('library:tasks', () => organizer.tasksProcessadas());
   ipcMain.handle('library:path', (event, id) => organizer.caminhoDe(id));
@@ -2273,6 +2508,8 @@ app.on('before-quit', async (event) => {
       }
     }
     if (servidor) {
+      // última sincronização da fila local: tira do arquivo o que acabou de concluir (evita rebaixar no próximo início)
+      try { await Promise.race([filaTick(false), new Promise((r) => setTimeout(r, 1500))]); } catch (e) { /* segue */ }
       await Promise.race([servidor.stop(), new Promise((r) => setTimeout(r, 3000))]);
     }
   } catch (e) {

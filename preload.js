@@ -51,6 +51,9 @@ contextBridge.exposeInMainWorld('api', {
   playlist: (url, createZip = false) =>
     ipcRenderer.invoke('api:playlist', { url, createZip }),
   queue: () => ipcRenderer.invoke('api:queue'),
+  filaEstado: () => ipcRenderer.invoke('fila:estado'),
+  filaRetomar: () => ipcRenderer.invoke('fila:retomar'),
+  filaCancelar: () => ipcRenderer.invoke('fila:cancelar'),
 
   // ===== API pública do Deezer =====
   searchPlaylists: (query) => ipcRenderer.invoke('api:searchPlaylists', { query }),
@@ -66,6 +69,8 @@ contextBridge.exposeInMainWorld('api', {
   biblioteca: () => ipcRenderer.invoke('library:get'),
   albumsInteresse: () => ipcRenderer.invoke('albums:interesse'),
   faixas: (rel) => ipcRenderer.invoke('library:tracks', rel),
+  faixasLote: (rels) => ipcRenderer.invoke('library:tracksBatch', rels),
+  systemResumo: () => ipcRenderer.invoke('system:resumo'),
   libraryIds: () => ipcRenderer.invoke('library:ids'),
   libraryTasks: () => ipcRenderer.invoke('library:tasks'),
   libraryPath: (id) => ipcRenderer.invoke('library:path', id),

@@ -436,6 +436,7 @@
 		if (main) main.scrollTop = 0;
 		if (name === 'favs') renderFavs();
 		if (name === 'settings') verificarContaNaTela();
+		if (name === 'settings') carregarResumoSistema();
 		if (name === 'explore') carregarExplorar(); // <-- ADICIONE
 		if (name === 'favs' || name === 'playlists' || name === 'albums') onAbrirAbas(name);
 		marcarTocando();
@@ -1544,6 +1545,13 @@
 		if (btnPlay) btnPlay.disabled = !localFila.length;
 		refreshSlots();
 		marcarTocando();
+
+		if (opts.tocarId || opts.tocarUrl) {
+			const idx = localFila.findIndex(
+				(x) => (opts.tocarId && x.id === String(opts.tocarId)) || (opts.tocarUrl && x.preview === opts.tocarUrl)
+			);
+			if (idx >= 0) tocarFila(localFila, idx);
+		}
 	}
 
 	[
@@ -2018,7 +2026,7 @@
 		const el = document.getElementById(id);
 		if (!el) return;
 		el.addEventListener("click", (e) => {
-			if (e.target.closest(".dl") || e.target.closest(".artist-link") || e.target.closest(".album-link")) return;
+			if (e.target.closest(".dl") || e.target.closest(".artist-link") || e.target.closest(".album-link") || e.target.closest(".lc-link") || e.target.closest(".lc-mais")) return;
 			if (e.target.closest(".fav-btn")) return;
 			if (e.target.closest(".pl-add")) return;
 			const row = e.target.closest("tr.row");
@@ -2029,17 +2037,275 @@
 	});
 
 	/* ==========================================================================
+		SISTEMA: resumo da biblioteca
+		========================================================================== */
+	let resumoBusy = false;
+	let resumoEm = 0;
+	async function carregarResumoSistema(forcar = false) {
+		const box = document.getElementById("sys-resumo");
+		if (!box || !backend.systemResumo || resumoBusy) return;
+		if (!forcar && Date.now() - resumoEm < 30000 && box.dataset.ok === "1") return;
+		resumoBusy = true;
+		box.dataset.ok = "";
+		box.innerHTML = '<small style="color:var(--mut)">Calculando resumo...</small>';
+		let r = null;
+		try { r = await backend.systemResumo(); } catch (e) { r = null; }
+		resumoBusy = false;
+		if (!r) { box.innerHTML = '<small style="color:var(--mut)">Não foi possível gerar o resumo.</small>'; return; }
+		if (r.semBase) { box.innerHTML = '<small style="color:var(--mut)">Escolha a pasta base para ver o resumo.</small>'; return; }
+		resumoEm = Date.now();
+		box.dataset.ok = "1";
+
+		const nf = (n) => Number(n || 0).toLocaleString("pt-BR");
+		const bytesFmt = (b) => {
+			const u = ["B", "KB", "MB", "GB", "TB"];
+			let i = 0, v = Number(b || 0);
+			while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+			return `${v.toLocaleString("pt-BR", { maximumFractionDigits: i > 1 ? 2 : 0 })} ${u[i]}`;
+		};
+		const horas = (s) => {
+			const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+			return h >= 24 ? `${Math.floor(h / 24)}d ${h % 24}h ${m}min` : `${h}h ${m}min`;
+		};
+		const card = (v, l, warn) => `<div class="sys-card${warn ? " warn" : ""}"><b>${esc(String(v))}</b><span>${esc(l)}</span></div>`;
+		const sec = (t, inner) => `<div class="sys-sec"><h3>${esc(t)}</h3>${inner}</div>`;
+		const grid = (cards) => `<div class="sys-grid">${cards.join("")}</div>`;
+		const lista = (rows) => `<div class="sys-list">${rows.map(([a, b]) => `<div><span>${esc(a)}</span><span>${esc(b)}</span></div>`).join("")}</div>`;
+
+		const d = r.disco || {}, du = r.duracao || {}, ar = r.artistas || {}, al = r.albuns || {}, pl = r.playlists || {};
+		const ix = r.indice || {}, cp = r.capas || {}, sa = r.saude || {}, ap = r.app || {};
+		const exts = Object.entries(d.porExt || {}).sort((a, b) => b[1] - a[1]).map(([e, n]) => `${e.toUpperCase()}: ${nf(n)}`).join("  ·  ");
+
+		const html = [
+			sec("Biblioteca", grid([
+				card(nf(d.faixas), "músicas no disco"),
+				card(nf(ar.total), "artistas"),
+				card(nf(al.total), "álbuns"),
+				card(nf(pl.total), "playlists"),
+				card(nf(r.favoritas), "favoritas"),
+				card(nf(pl.faixas), "faixas em playlists"),
+			])),
+			sec("Espaço e duração", grid([
+				card(bytesFmt(d.bytes), "tamanho da biblioteca"),
+				card(bytesFmt(d.mediaBytes), "tamanho médio por faixa"),
+				card(horas(du.segundos || 0), "duração total"),
+				card(exts || "—", "formatos"),
+			])),
+			sec("Pendências e saúde", grid([
+				card(nf(al.pendentes), "álbuns registrados pendentes", al.pendentes > 0),
+				card(nf(al.duplicados), "álbuns com nome duplicado", al.duplicados > 0),
+				card(nf(al.orfaos), "álbuns sem faixa no disco", al.orfaos > 0),
+				card(nf(pl.vazias), "playlists vazias", pl.vazias > 0),
+				card(nf(sa.faixasFaltandoNosM3u8), "faixas dos .m3u8 faltando no disco", sa.faixasFaltandoNosM3u8 > 0),
+				card(nf(sa.m3u8SemExtinf), ".m3u8 sem duração (#EXTINF)", sa.m3u8SemExtinf > 0),
+				card(nf(cp.faltando) + " / " + nf(cp.total), "capas faltando / registradas", cp.faltando > 0),
+				card(nf(r.fila && r.fila.pendentes), "downloads pendentes na fila", r.fila && r.fila.pendentes > 0),
+			])),
+			sec("Índice de faixas", grid([
+				card(nf(ix.total), "faixas indexadas"),
+				card(nf(ix.offline), "disponíveis offline"),
+				card(nf(ix.semAlbumId), "sem ID de álbum", ix.semAlbumId > 0),
+				card(nf(ix.semArtistId), "sem ID de artista", ix.semArtistId > 0),
+				card(nf(ix.processadas), "downloads processados"),
+			])),
+			(ar.top && ar.top.length)
+				? sec("Top 5 artistas", lista(ar.top.map((a) => [a.nome, `${nf(a.faixas)} faixas · ${bytesFmt(a.bytes)}`])))
+				: "",
+			(pl.top && pl.top.length)
+				? sec("Maiores playlists", lista(pl.top.map((p) => [p.nome, `${nf(p.faixas)} faixas`])))
+				: "",
+			sec("Aplicativo", lista([
+				["Versão", ap.versao || "—"],
+				["Servidor", r.servidor ? (r.servidor.rodando ? `rodando${r.servidor.porta ? " (porta " + r.servidor.porta + ")" : ""}` : "parado") : "—"],
+				["Pasta base", r.base || "—"],
+				["Dados do app", ap.dados || "—"],
+				["Arquivo de log", ap.log || "—"],
+				["Memória (app)", ap.memoriaMB ? ap.memoriaMB + " MB" : "—"],
+				["Aberto há", ap.ativoSeg ? horas(ap.ativoSeg) : "—"],
+				["Electron / Chrome / Node", `${ap.electron || "?"} / ${ap.chrome || "?"} / ${ap.node || "?"}`],
+				["Sistema", ap.plataforma || "—"],
+				["Resumo calculado em", `${nf(r.ms)} ms`],
+			])),
+		].join("");
+		box.innerHTML = html;
+	}
+	{
+		const bt = document.getElementById("sys-refresh");
+		if (bt) bt.addEventListener("click", () => carregarResumoSistema(true));
+	}
+
+	/* ==========================================================================
 		08. BUSCA
 		========================================================================== */
 	const q = document.getElementById("q");
 	let searchTimer;
 	let searchAbort = null;
 
-	q.addEventListener("input", () => {
+	// Busca só ao confirmar (Enter / sair do campo), não a cada tecla
+	q.addEventListener("change", () => {
 		clearTimeout(searchTimer);
 		if (searchAbort) searchAbort.abort();
-		searchTimer = setTimeout(doSearch, 400);
+		doSearch();
 	});
+	// Botão "x" do campo de busca (limpar)
+	q.addEventListener("search", () => {
+		if (!q.value.trim()) {
+			if (searchAbort) searchAbort.abort();
+			doSearch();
+		}
+	});
+
+	// Chave Online / Local
+	const qModo = document.getElementById("q-modo");
+	let buscaLocal = false;
+	try { buscaLocal = localStorage.getItem("busca-local") === "1"; } catch (e) { }
+	qModo.checked = buscaLocal;
+	qModo.addEventListener("change", () => {
+		buscaLocal = qModo.checked;
+		try { localStorage.setItem("busca-local", buscaLocal ? "1" : "0"); } catch (e) { }
+		clearTimeout(searchTimer);
+		if (q.value.trim()) doSearch();
+	});
+
+	// Cache das faixas dos .m3u8 (álbuns + playlists)
+	let localIdx = { t: 0, itens: [] };
+	async function faixasLocais() {
+		if (Date.now() - localIdx.t < 15000 && localIdx.itens.length) return localIdx.itens;
+		const lib = backend.biblioteca ? await backend.biblioteca() : null;
+		const albumPorId = new Map(((lib && lib.albums) || []).map((a) => [String(a.albumId), { title: a.title, rel: a.rel }]));
+		const fontes = [
+			...((lib && lib.albums) || []).map((a) => ({ rel: a.rel, titulo: a.title, ehPl: false })),
+			...((lib && lib.playlists) || []).map((p) => ({ rel: p.rel, titulo: p.title, ehPl: true })),
+		];
+		const mapa = new Map();
+		let lote = {};
+		try { lote = backend.faixasLote ? await backend.faixasLote(fontes.map((x) => x.rel)) : {}; } catch (e) { }
+		for (const fo of fontes) {
+			const fs2 = lote[fo.rel] || [];
+			for (const f of fs2) {
+				if (!f.url) continue;
+				const chave = f.id ? "i" + f.id : "u" + f.url;
+				let it = mapa.get(chave);
+				if (!it) {
+					const sep = f.nome.indexOf(" - ");
+					it = {
+						id: f.id || "",
+						title: f.title || (sep > 0 ? f.nome.slice(sep + 3) : f.nome),
+						artist: f.artistName || (sep > 0 ? f.nome.slice(0, sep) : ""),
+						album: f.albumTitle || (albumPorId.get(String(f.albumId)) || {}).title || "",
+						albumRel: (albumPorId.get(String(f.albumId)) || {}).rel || "",
+						albumId: f.albumId || "",
+						artistId: f.artistId || "",
+						url: f.url,
+						playlists: [],
+					};
+					mapa.set(chave, it);
+				}
+				if (!fo.ehPl && !it.albumRel) { it.albumRel = fo.rel; if (!it.album) it.album = fo.titulo; }
+				if (fo.ehPl && !it.playlists.some((p) => p.rel === fo.rel)) it.playlists.push({ titulo: fo.titulo, rel: fo.rel });
+			}
+		}
+		const itens = [...mapa.values()];
+		localIdx = { t: Date.now(), itens };
+		return itens;
+	}
+
+	document.getElementById("t-results").addEventListener("click", (e) => {
+		const mais = e.target.closest(".lc-mais");
+		if (mais) {
+			const td = mais.closest("td");
+			td.innerHTML = (td._pls || [])
+				.map((p) => `<span class="lc-link" data-rel="${esc(p.rel)}" data-titulo="${esc(p.titulo)}" style="cursor:pointer;text-decoration:underline dotted">${esc(p.titulo)}</span>`)
+				.join(" · ");
+			return;
+		}
+		const link = e.target.closest(".lc-link");
+		if (!link) return;
+		const row = link.closest("tr.row");
+		abrirLocal(link.dataset.rel, link.dataset.titulo, "search", {
+			tocarId: row ? row.dataset.id : "",
+			tocarUrl: row ? row.dataset.preview : "",
+		});
+	});
+
+	function colunaPlaylists(on) {
+		const th = document.getElementById("th-pl");
+		if (th) th.style.display = on ? "" : "none";
+	}
+
+	async function doSearchLocal(term, body, signal) {
+		let itens = [];
+		try { itens = await faixasLocais(); } catch (e) { }
+		if (signal.aborted || q.value.trim() !== term) return;
+		const chaves = term.split(/\s+/).map((w) => norm(w)).filter(Boolean);
+		const achadas = itens
+			.filter((it) => {
+				const alvo = norm(`${it.title} ${it.artist} ${it.album} ${it.playlists.map((p) => p.titulo).join(" ")}`);
+				return chaves.every((c) => alvo.includes(c));
+			})
+			.slice(0, 200);
+		if (!achadas.length) {
+			body.innerHTML = `<tr><td colspan="6" style="color:var(--mut);padding:20px">Nenhum resultado local.</td></tr>`;
+			return;
+		}
+		body.innerHTML = achadas
+			.map((it, i) =>
+				rowHTML({
+					n: i + 1,
+					id: it.id,
+					title: esc(it.title),
+					artist: esc(it.artist),
+					artistId: it.artistId,
+					linkArtist: !!it.artistId,
+					album: esc(it.album),
+					preview: it.url,
+					showDur: false,
+					badge: typeTag("mp3"),
+					seed: i + 2,
+				})
+			)
+			.join("");
+		// Álbum e Playlists clicáveis: abrem a lista local e tocam a faixa clicada
+		const lk = (tipo, rel, titulo) =>
+			`<span class="lc-link" data-rel="${esc(rel)}" data-titulo="${esc(titulo)}" style="cursor:pointer;text-decoration:underline dotted">${esc(titulo)}</span>`;
+		body.querySelectorAll("tr.row").forEach((tr, i) => {
+			const it = achadas[i];
+			if (it.albumRel && it.album) tr.cells[3].innerHTML = lk("album", it.albumRel, it.album);
+			const pls = it.playlists;
+			let html = '<span style="color:var(--mut)">—</span>';
+			if (pls.length) {
+				const chip = pls.length > 1
+					? ` <span class="tag lc-mais" title="${esc(pls.map((p) => p.titulo).join("\n"))}" style="cursor:pointer">+${pls.length - 1}</span>`
+					: "";
+				html = lk("pl", pls[0].rel, pls[0].titulo) + chip;
+			}
+			const td = document.createElement("td");
+			td.className = "col-pl";
+			td.innerHTML = html;
+			td._pls = pls;
+			tr.cells[3].after(td);
+		});
+		colunaPlaylists(true);
+		applySearchFilter();
+		marcarTocando();
+
+		// Capas locais (sem fallback online)
+		if (backend.libraryCover) {
+			const rows = [...body.querySelectorAll("tr.row")];
+			for (let i = 0; i < rows.length; i++) {
+				const aid = achadas[i].albumId;
+				if (!aid) continue;
+				let url = coverCache.get(`album:${aid}`) || "";
+				if (!url) {
+					try { url = (await backend.libraryCover("album", aid)) || ""; } catch (e) { url = ""; }
+					if (url) coverCache.set(`album:${aid}`, url);
+				}
+				if (signal.aborted) return;
+				const cv = rows[i].querySelector(".t-cv .cv");
+				if (url && cv) cv.style.background = `url("${url}") center/cover`;
+			}
+		}
+	}
 
 	function applySearchFilter() {
 		const sel = document.querySelector('input[name="s-type"]:checked').value;
@@ -2071,6 +2337,9 @@
 
 		document.querySelectorAll("#v-search th").forEach((x) => delete x.dataset.dir);
 		msg("Buscando...");
+		colunaPlaylists(false);
+
+		if (buscaLocal) return doSearchLocal(term, body, signal);
 
 		await atualizarOffline();
 		if (signal.aborted) return;
@@ -2199,7 +2468,9 @@
 				const dir = th.dataset.dir === "asc" ? "desc" : "asc";
 				ths.forEach((x) => delete x.dataset.dir);
 				th.dataset.dir = dir;
-				sortTable(table, col, th.dataset.sort, dir);
+				// Coluna "Playlists" oculta (modo online): as linhas não têm essa célula
+				const plOculta = table.id === "t-results" && document.getElementById("th-pl").style.display === "none";
+				sortTable(table, plOculta && col > 4 ? col - 1 : col, th.dataset.sort, dir);
 			});
 		});
 	});
@@ -2223,6 +2494,12 @@
 	const dlHidden = new Set();
 	let pollTimer = null;
 	let lastTasks = [];
+	let loopRestantes = 0; // faixas de playlist ainda não enviadas ao servidor (loop com janela)
+	let filaGeracao = 0; // sobe ao cancelar: os loops de envio param
+	let filaBase = null; // tarefas já encerradas quando o lote atual começou
+	let filaPend = 0; // pendentes da sessão anterior, esperando o "Retomar"
+	let filaRetomando = false;
+	const vistasAtivas = new Set(); // tarefas vistas em andamento (detecta término das que não são desta sessão)
 
 	function dlHTML({ id, title, sub, status, pct, info, cover, seed = 0, metaId = "", metaType = "" }) {
 		const bg = cover ? `url('${cover}') center/cover` : grad(seed);
@@ -2386,6 +2663,86 @@
 		aguardandoTimer = setTimeout(tick, 3000);
 	}
 
+	// ===== Barra da fila (topo) =====
+	const emAndamento = (t) => stateMap(t.state) === "run" || stateMap(t.state) === "queue";
+
+	async function atualizarBarraFila() {
+		const barra = document.getElementById("fila-barra");
+		if (!barra) return;
+		if (backend.filaEstado) {
+			try {
+				const e = await backend.filaEstado();
+				filaPend = (e && e.pendentes) || 0;
+			} catch (x) { /* mantém o último valor */ }
+		}
+
+		const ativas = lastTasks.some(emAndamento);
+		if (!ativas && !loopRestantes) filaBase = null;
+		else if (!filaBase) filaBase = new Set(lastTasks.filter((t) => !emAndamento(t)).map((t) => String(t.id)));
+
+		const lote = filaBase ? lastTasks.filter((t) => !filaBase.has(String(t.id))) : [];
+		const feitas = lote.filter((t) => !emAndamento(t)).length;
+		const total = lote.length + loopRestantes + filaPend;
+		const mostrar = total > 0 && (ativas || loopRestantes > 0 || filaPend > 0 || filaRetomando);
+		barra.classList.toggle("on", mostrar);
+		if (!mostrar) return;
+
+		const pct = total ? Math.min(100, Math.round((feitas / total) * 100)) : 0;
+		const pausada = filaPend > 0 && !ativas && !loopRestantes && !filaRetomando;
+		document.getElementById("fila-prog-i").style.width = pct + "%";
+		document.getElementById("fila-num").textContent = `${pct}% · ${feitas}/${total}`;
+		document.getElementById("fila-tit").textContent = filaRetomando
+			? "Retomando fila..."
+			: pausada
+				? `Fila pausada: ${filaPend} faixa(s) pendente(s) da última vez`
+				: filaPend > 0
+					? `Baixando fila (+${filaPend} pendente(s) de antes)`
+					: "Baixando fila";
+		const bRet = document.getElementById("fila-retomar");
+		bRet.style.display = filaPend > 0 && !filaRetomando ? "" : "none";
+	}
+
+	document.getElementById("fila-retomar")?.addEventListener("click", async () => {
+		if (filaRetomando || !backend.filaRetomar) return;
+		if (!(await garantirSessao())) return;
+		filaRetomando = true;
+		atualizarBarraFila();
+		try {
+			await backend.filaRetomar();
+		} catch (e) { /* o servidor pode ter caído: as pendentes continuam salvas */ }
+		filaRetomando = false;
+		clearTimeout(pollTimer);
+		pollQueue();
+	});
+
+	document.getElementById("fila-cancelar")?.addEventListener("click", async () => {
+		const ok = await pedirConfirmacao({
+			titulo: "Cancelar fila",
+			msg: "Tem certeza? Os downloads em andamento e pendentes serão cancelados. O que já foi baixado continua na biblioteca.",
+			textoOk: "Cancelar fila",
+		});
+		if (!ok) return;
+		filaGeracao++;
+		loopRestantes = 0;
+		for (const k of Object.keys(jobs)) {
+			const s = jobStatus(k);
+			if (s === "run" || s === "queue") delete jobs[k];
+		}
+		try {
+			await backend.filaCancelar();
+		} catch (e) { /* segue: a lista local é limpa de qualquer jeito */ }
+		lastTasks = [];
+		filaPend = 0;
+		filaBase = null;
+		vistasAtivas.clear();
+		renderQueue(lastTasks);
+		refreshSlots();
+		atualizarBarraFila();
+		mostrarToast("Fila cancelada");
+		clearTimeout(pollTimer);
+		pollQueue();
+	});
+
 	let procAguardando = false;
 	async function pollQueue() {
 		const res = await backend.queue();
@@ -2433,6 +2790,13 @@
 				}
 				ultimoEstado.set(key, st);
 			}
+			// faixas reenfileiradas pelo "Retomar" (não estão em jobs): quando terminam, atualiza o offline
+			for (const t of res.data) {
+				const tid = String(t.id);
+				const st = stateMap(t.state);
+				if (st === "run" || st === "queue") vistasAtivas.add(tid);
+				else if (vistasAtivas.delete(tid) && st === "done" && !meusIds().has(tid)) faixaDone = true;
+			}
 			if (algumDone) agendarAtualizarOffline();
 			if (faixaDone) {
 				agendarAtualizarOffline(6000);
@@ -2441,6 +2805,7 @@
 
 			refreshSlots();
 			marcarTocando();
+			atualizarBarraFila();
 		} else {
 			list.innerHTML = `<p style="color:#ff4d6d">Servidor indisponível (${esc(res.error)})</p>`;
 		}
@@ -2939,9 +3304,25 @@
 		carregarBiblioteca().then(() => { try { refreshSlots(); } catch (e) { } }).catch(() => { });
 	}
 
+	// Faixa/álbum que não foi iniciado nesta sessão (ex.: reenfileirado pelo "Retomar"): acha pela fila do servidor
+	function statusPorTarefas(key) {
+		const [tipo, id] = key.split(":");
+		if (tipo !== "track" && tipo !== "album") return "";
+		const re = new RegExp((tipo === "album" ? "album_id" : "track_id") + "['\"]?:\\s*['\"]?(\\d+)");
+		for (let i = lastTasks.length - 1; i >= 0; i--) {
+			const tk = lastTasks[i];
+			const m = tk.alvo ? null : re.exec(dec(String(tk.args || "")));
+			const bate = tk.alvo ? tk.alvo.type === tipo && String(tk.alvo.id) === String(id) : m && m[1] === String(id);
+			if (!bate) continue;
+			const st = stateMap(tk.state);
+			return st === "run" || st === "queue" ? st : "";
+		}
+		return "";
+	}
+
 	function jobStatus(key) {
 		const j = jobs[key];
-		if (j === undefined) return "";
+		if (j === undefined) return statusPorTarefas(key);
 		if (j === "pending") return "queue";
 		if (j === "error") return "err";
 
@@ -3120,19 +3501,11 @@
 		jobs[key] = job;
 		refreshSlots();
 
-		const JANELA = 3; // faixas ativas ao mesmo tempo; as demais esperam na ordem da playlist
-		const ativasDoJob = () =>
-			job.tasks.filter(([taskId, id]) => {
-				const s = taskStatus(taskId, "track", id);
-				return s === "run" || s === "queue";
-			}).length;
-
 		let iniciadas = 0;
+		const gen = filaGeracao;
 		for (const t of faixas) {
+			if (gen !== filaGeracao) break;
 			if (offIds.has(String(t.id))) continue;
-			for (let espera = 0; job.tasks.length && ativasDoJob() >= JANELA && espera < 600; espera++) {
-				await new Promise((r) => setTimeout(r, 1000));
-			}
 			const fake = document.createElement("tr");
 			fake.dataset.id = String(t.id);
 			fake.dataset.type = "track";
@@ -3147,6 +3520,12 @@
 			}
 		}
 		job.sending = false;
+
+		if (gen !== filaGeracao) {
+			delete jobs[key];
+			refreshSlots();
+			return true;
+		}
 
 		if (!iniciadas) {
 			delete jobs[key];
@@ -4630,10 +5009,15 @@
 	const bannerEl = document.getElementById("aviso-sessao");
 	const bannerTxt = bannerEl ? bannerEl.querySelector("span") : null;
 	const bannerBtn = document.getElementById("aviso-sessao-btn");
+	const bannerRetest = document.getElementById("aviso-retestar");
+	const bannerFechar = document.getElementById("aviso-fechar");
 	let bannerMotivo = "";
+	let bannerFechado = ""; // motivo que o usuário fechou: não reaparece até o problema sumir
 
-	function mostrarBannerOffline(motivo) {
+	function mostrarBannerOffline(motivo, forcar = false) {
 		if (!bannerEl || !bannerTxt) return;
+		if (forcar) bannerFechado = "";
+		else if (bannerFechado === motivo) return;
 		if (bannerEl.classList.contains("on") && bannerMotivo === motivo) return;
 		bannerMotivo = motivo;
 
@@ -4654,6 +5038,7 @@
 			if (bannerBtn) bannerBtn.style.display = "none";
 		}
 
+		if (bannerRetest) bannerRetest.style.display = motivo === "sessao" ? "none" : "";
 		bannerEl.classList.add("on");
 	}
 
@@ -4661,7 +5046,38 @@
 		if (!bannerEl) return;
 		bannerEl.classList.remove("on");
 		bannerMotivo = "";
+		bannerFechado = "";
 	}
+
+	bannerFechar?.addEventListener("click", () => {
+		bannerEl.classList.remove("on");
+		bannerFechado = bannerMotivo;
+	});
+
+	bannerRetest?.addEventListener("click", async () => {
+		const rotulo = bannerRetest.textContent;
+		bannerRetest.disabled = true;
+		bannerRetest.textContent = "Testando...";
+		let ok = false;
+		try {
+			if (bannerMotivo === "servidor") {
+				const st = backend.serverStatus ? await backend.serverStatus() : null;
+				ok = !!(st && st.ready);
+			} else if (backend.deezerSessao) {
+				const s = await backend.deezerSessao({ forcar: true });
+				ok = s === "ok";
+				if (s === "expired") mostrarBannerOffline("sessao", true);
+			}
+		} catch (e) { ok = false; }
+		bannerRetest.disabled = false;
+		bannerRetest.textContent = rotulo;
+		if (ok) {
+			esconderBannerOffline();
+			mostrarToast("Conexão restabelecida ✅");
+		} else if (bannerMotivo !== "sessao") {
+			mostrarToast("Ainda sem conexão");
+		}
+	});
 
 	let saudeTimer = null;
 	let saudeIntervalo = 30000;
@@ -5577,14 +5993,14 @@
 			if (st && st.ok) return true;
 
 			if (st && st.status === "expired") {
-				mostrarBannerOffline("sessao");
+				mostrarBannerOffline("sessao", true);
 				abrirModalLogin();
 				return false;
 			}
 
 			// 'unknown' = rede/gateway. NÃO é sessão vencida.
 			// Deixa o download tentar; se falhar, o servidor retorna o erro.
-			mostrarBannerOffline("rede");
+			mostrarBannerOffline("rede", true);
 			return false;
 		} finally {
 			garantindo = false;
@@ -5602,7 +6018,7 @@
 			} else if (s === "unknown") {
 				// rede caiu / gateway fora: avisa, mas não fala em "sessão vencida"
 				mostrarBannerOffline("rede");
-			} else if (s === "ok" && bannerMotivo === "sessao") {
+			} else if (s === "ok" && (bannerMotivo === "sessao" || bannerMotivo === "rede")) {
 				esconderBannerOffline();
 			}
 		} finally {

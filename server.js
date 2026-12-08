@@ -12,6 +12,7 @@
 //   start(arl?)     -> { ok, port } | { ok: false, error }
 //   stop()          -> void
 //   restart(arl)    -> { ok, port } | { ok: false, error }
+// Opção onStart: callback chamado sempre que um processo novo do servidor fica pronto.
 
 const fs = require('fs');
 const path = require('path');
@@ -55,7 +56,7 @@ const PY_BOOT = [
   'main()'
 ].join('\n');
 
-module.exports = ({ getBasePath, userDataDir, resourcesPath, keychain, log = console }) => {
+module.exports = ({ getBasePath, userDataDir, resourcesPath, keychain, onStart, log = console }) => {
   const serverDir = path.join(userDataDir, 'server');
   const iniPath = path.join(serverDir, 'deezer-downloader.ini');
   const ytdlpCmd = path.join(serverDir, 'yt-dlp.cmd');
@@ -323,7 +324,10 @@ command = ${iniValue(ytdlpCmd)}
     for (let i = 0; i < START_TIMEOUT / 500; i++) {
       await sleep(500);
       if (!child) break; // morreu antes de responder
-      if ((await apiCall('/queue')).ok) return { ok: true, port };
+      if ((await apiCall('/queue')).ok) {
+        try { if (onStart) onStart(); } catch (e) { /* não derruba o start */ }
+        return { ok: true, port };
+      }
     }
 
     lastError = 'o servidor não respondeu' + (saida ? ': ' + saida.trim().slice(-300) : '');

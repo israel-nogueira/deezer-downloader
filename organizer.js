@@ -1734,6 +1734,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     return path.join('Albuns', safeName(a.artist), `${safeName(a.title)}.m3u8`);
   };
 
+  const capaAlbumTentada = new Set();
   let ultimoLogAlbuns = 0;
   const logAlbuns = (msg) => {
     if (Date.now() - ultimoLogAlbuns < 60000) return;
@@ -1775,14 +1776,28 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
         return { ids, degradado: total > 0 && comDur === 0 };
       };
 
+      // Agrupa álbuns que caem no mesmo arquivo (1 passada, em vez de comparar todos com todos)
+      const grupos = new Map();
+      for (const x of list) {
+        const k = String(m3u8DoAlbum(x) || '').toLowerCase();
+        if (!grupos.has(k)) grupos.set(k, []);
+        grupos.get(k).push(x);
+      }
+
+      let iAlb = 0;
       for (const a of list) {
-        if (a.id) garantirCapaAlbum(a.id).catch(() => { });
+        // cede o loop de eventos a cada 20 álbuns (a lista pode ter milhares)
+        if (++iAlb % 20 === 0) await new Promise((r) => setImmediate(r));
 
         const relM3u8 = m3u8DoAlbum(a);
         const absM3u8 = relM3u8 ? path.join(base, relM3u8) : null;
         const existente = absM3u8 && fs.existsSync(absM3u8) ? absM3u8 : null;
 
-        const trackIds = Array.isArray(a.trackIds) ? a.trackIds : [];
+        // Álbuns que caem no MESMO arquivo (nomes que só diferem por maiúscula/minúscula,
+        // ex.: "Na Sala do Pai" x "Na Sala Do Pai"): une as faixas, senão um sobrescreve o outro em loop
+        const chaveArq = String(relM3u8 || '').toLowerCase();
+        const irmaos = (grupos.get(chaveArq) || []).filter((x) => x !== a);
+        const trackIds = [...new Set([a, ...irmaos].flatMap((x) => (Array.isArray(x.trackIds) ? x.trackIds : [])))];
         if (!trackIds.length && existente) {
           continue;
         }
@@ -1791,6 +1806,11 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
         for (const id of trackIds) {
           const rel = relDe(tracks[id]) || acharFaixa(id, { tracks });
           if (rel) presentes.push({ id, rel });
+        }
+
+        if (presentes.length && a.id && !capaAlbumTentada.has(String(a.id))) {
+          capaAlbumTentada.add(String(a.id));
+          garantirCapaAlbum(a.id).catch(() => { });
         }
 
         if (!presentes.length) {
@@ -1817,9 +1837,10 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
         }
 
         let meta = new Map();
-        if (a.id) {
-          const infos = await albumTracks(a.id);
-          meta = new Map((infos || []).map((t) => [String(t.id), t]));
+        for (const alb of [a, ...irmaos]) {
+          if (!alb.id) continue;
+          const infos = await albumTracks(alb.id);
+          (infos || []).forEach((t) => meta.set(String(t.id), t));
         }
 
         if (!meta.size && existente) {
@@ -2255,7 +2276,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     return out;
   };
 
-  const faixas = (rel) => {
+  const faixas = (rel, tracksPronto) => {
     const base = getBasePath();
     if (!base || !rel) return [];
     const raiz = path.resolve(base).toLowerCase() + path.sep;
@@ -2264,10 +2285,14 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     if (!/\.m3u8$/i.test(full)) return [];
 
     let tracks = {};
-    try {
-      tracks = readIndex().tracks || {};
-    } catch (e) {
-      tracks = {};
+    if (tracksPronto) {
+      tracks = tracksPronto;
+    } else {
+      try {
+        tracks = readIndex().tracks || {};
+      } catch (e) {
+        tracks = {};
+      }
     }
 
     const albumIdDoArquivo = albumIdDoM3u8(full);
@@ -2316,6 +2341,157 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
         artistId: entry && entry.artistId ? entry.artistId : ''
       };
     });
+  };
+
+  // Várias listas de uma vez: lê o índice 1x e cede o loop de eventos entre arquivos
+  const faixasLote = async (rels) => {
+    let tracks = {};
+    try {
+      tracks = readIndex().tracks || {};
+    } catch (e) { }
+    const out = {};
+    for (const rel of rels || []) {
+      try {
+        out[rel] = faixas(rel, tracks);
+      } catch (e) {
+        out[rel] = [];
+      }
+      await new Promise((r) => setImmediate(r));
+    }
+    return out;
+  };
+
+  // Resumo da biblioteca para a tela "Sistema" (async: cede o loop de eventos a cada lote)
+  const resumo = async () => {
+    const base = getBasePath();
+    if (!base) return { semBase: true };
+    const t0 = Date.now();
+    const ceder = () => new Promise((r) => setImmediate(r));
+
+    // ---- Disco: arquivos de áudio, tamanho, extensões, artistas ----
+    let nAudio = 0;
+    let bytes = 0;
+    const porExt = {};
+    const porArtista = new Map();
+    const pilha = [base];
+    let lote = 0;
+    while (pilha.length) {
+      const dir = pilha.pop();
+      let itens = [];
+      try {
+        itens = fs.readdirSync(dir, { withFileTypes: true });
+      } catch (e) {
+        continue;
+      }
+      for (const it of itens) {
+        const full = path.join(dir, it.name);
+        if (it.isDirectory()) {
+          if (!it.name.startsWith('.')) pilha.push(full);
+          continue;
+        }
+        if (!AUDIO.test(it.name)) continue;
+        let tam = 0;
+        try { tam = fs.statSync(full).size; } catch (e) { }
+        nAudio++;
+        bytes += tam;
+        const ext = path.extname(it.name).slice(1).toLowerCase();
+        porExt[ext] = (porExt[ext] || 0) + 1;
+        const partes = path.relative(base, full).split(path.sep);
+        if (partes[0].toLowerCase() === 'artistas' && partes.length >= 3) {
+          const a = porArtista.get(partes[1]) || { nome: partes[1], faixas: 0, bytes: 0 };
+          a.faixas++;
+          a.bytes += tam;
+          porArtista.set(partes[1], a);
+        }
+        if (++lote % 150 === 0) await ceder();
+      }
+    }
+    const topArtistas = [...porArtista.values()].sort((a, b) => b.faixas - a.faixas).slice(0, 5);
+
+    // ---- Álbuns e playlists (.m3u8) ----
+    const albuns = listarM3u8(path.join(base, 'Albuns'), '');
+    const playlists = listarM3u8(path.join(base, 'Playlists'), '').filter(
+      (p) => String(p.title).toLowerCase() !== FAVS_TITLE.toLowerCase() && String(p.title).toLowerCase() !== 'mais queridas'
+    );
+    await ceder();
+
+    let durTotal = 0;
+    let comDur = 0;
+    let semDur = 0;
+    let faltando = 0;
+    const vistos = new Set();
+    const todosM3u8 = [...albuns, ...playlists];
+    for (const m of todosM3u8) {
+      const full = path.join(base, m.rel);
+      for (const f of lerM3u8(full)) {
+        const abs = path.resolve(path.dirname(full), f.rel);
+        const k = abs.toLowerCase();
+        if (vistos.has(k)) continue;
+        vistos.add(k);
+        if (f.dur > 0) { durTotal += f.dur; comDur++; } else semDur++;
+        if (!fs.existsSync(abs)) faltando++;
+      }
+      await ceder();
+    }
+
+    const albunsComDisco = albuns.filter((a) => m3u8TemFaixaNoDisco(path.join(base, a.rel))).length;
+    const albunsOrfaos = albuns.length - albunsComDisco;
+    const playlistsVazias = playlists.filter((p) => !p.faixas).length;
+    const topPlaylists = [...playlists].sort((a, b) => b.faixas - a.faixas).slice(0, 5).map((p) => ({ nome: p.title, faixas: p.faixas }));
+    const faixasEmPlaylists = playlists.reduce((n, p) => n + (p.faixas || 0), 0);
+
+    // ---- Álbuns registrados/pendentes e duplicados por maiúscula ----
+    const pend = readAlbuns();
+    const grupos = new Map();
+    for (const a of pend) {
+      const k = String(m3u8DoAlbum(a) || '').toLowerCase();
+      grupos.set(k, (grupos.get(k) || 0) + 1);
+    }
+    const duplicados = [...grupos.values()].filter((n) => n > 1).length;
+
+    // ---- Índice de faixas ----
+    const idx = readIndex();
+    const ids = Object.keys(idx.tracks);
+    let offline = 0;
+    let semAlbumId = 0;
+    let semArtistId = 0;
+    let n = 0;
+    for (const id of ids) {
+      const v = idx.tracks[id];
+      if (fs.existsSync(path.join(base, relDe(v)))) offline++;
+      if (!v || !v.albumId) semAlbumId++;
+      if (!v || !v.artistId) semArtistId++;
+      if (++n % 300 === 0) await ceder();
+    }
+
+    // ---- Capas ----
+    const covers = readCovers();
+    const chavesCapa = Object.keys(covers);
+    let capasFaltando = 0;
+    for (const k of chavesCapa) {
+      if (!fs.existsSync(path.join(base, covers[k]))) capasFaltando++;
+    }
+    await ceder();
+
+    let semExtinf = 0;
+    try { semExtinf = m3u8SemExtinf().length; } catch (e) { }
+
+    let favoritas = 0;
+    try { favoritas = favsList().length; } catch (e) { }
+
+    return {
+      base,
+      ms: Date.now() - t0,
+      disco: { faixas: nAudio, bytes, porExt, mediaBytes: nAudio ? Math.round(bytes / nAudio) : 0 },
+      duracao: { segundos: durTotal, faixasComDuracao: comDur, faixasSemDuracao: semDur },
+      artistas: { total: porArtista.size, top: topArtistas },
+      albuns: { total: albuns.length, comDisco: albunsComDisco, orfaos: albunsOrfaos, pendentes: pend.length, duplicados },
+      playlists: { total: playlists.length, vazias: playlistsVazias, faixas: faixasEmPlaylists, top: topPlaylists },
+      favoritas,
+      indice: { total: ids.length, offline, semAlbumId, semArtistId, processadas: (idx.tasks || []).length },
+      capas: { total: chavesCapa.length, faltando: capasFaltando },
+      saude: { m3u8SemExtinf: semExtinf, faixasFaltandoNosM3u8: faltando },
+    };
   };
 
   // ==========================================================================
@@ -3112,6 +3288,8 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     flush,
     registrarAlbum,
     fecharAlbuns,
+    faixasLote,
+    resumo,
     registrarPlaylist,
     fecharPlaylists,
     repararM3u8,
@@ -3140,4 +3318,4 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     favsRemove,
     libraryCover
   };
-};
+};

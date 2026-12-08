@@ -73,8 +73,8 @@
 				sans-serif;
 			display: grid;
 			overflow: hidden;
-			grid-template-rows: 32px auto minmax(0, 1fr) 88px;
-			grid-template-areas: "title" "aviso" "body" "player";
+			grid-template-rows: 32px auto auto minmax(0, 1fr) 88px;
+			grid-template-areas: "title" "aviso" "fila" "body" "player";
 		}
 
 		button {
@@ -330,7 +330,8 @@
 			align-items: center;
 			justify-content: center;
 			gap: 12px;
-			padding: 8px 12px;
+			position: relative;
+			padding: 8px 44px 8px 12px;
 			background: #d62839;
 			color: #fff;
 			font-size: 13px;
@@ -350,6 +351,92 @@
 		}
 
 		.aviso button:disabled {
+			opacity: 0.6;
+			cursor: default;
+		}
+
+		.aviso .aviso-x {
+			position: absolute;
+			right: 8px;
+			top: 50%;
+			transform: translateY(-50%);
+			padding: 2px 8px;
+			background: transparent;
+			color: #fff;
+			font-size: 14px;
+			cursor: pointer;
+		}
+
+		.aviso .aviso-x:hover {
+			background: rgba(255, 255, 255, 0.22);
+		}
+
+		/* Barra da fila de downloads (topo) */
+		.fila-barra {
+			grid-area: fila;
+			display: none;
+			background: var(--panel);
+			border-bottom: 1px solid var(--line);
+		}
+
+		.fila-barra.on {
+			display: block;
+		}
+
+		.fila-prog {
+			width: 100%;
+			height: 3px;
+			background: var(--line);
+		}
+
+		.fila-prog i {
+			display: block;
+			width: 0;
+			height: 100%;
+			background: var(--acc);
+			transition: width 0.4s ease;
+		}
+
+		.fila-lin {
+			display: flex;
+			align-items: center;
+			gap: 10px;
+			padding: 3px 12px;
+			font-size: 12px;
+			color: var(--mut);
+		}
+
+		.fila-tit {
+			flex: 1;
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+
+		.fila-num {
+			color: var(--txt);
+			font-variant-numeric: tabular-nums;
+		}
+
+		.fila-lin button {
+			padding: 2px 10px;
+			border: 1px solid var(--line);
+			border-radius: 6px;
+			background: var(--panel2);
+			color: var(--txt);
+			font-size: 12px;
+			font-weight: 600;
+			cursor: pointer;
+		}
+
+		.fila-lin button.pri {
+			background: var(--acc);
+			border-color: var(--acc);
+			color: #000;
+		}
+
+		.fila-lin button:disabled {
 			opacity: 0.6;
 			cursor: default;
 		}
@@ -492,6 +579,71 @@
 			border: 0;
 			outline: 0;
 			height: 42px;
+		}
+
+		.modo-busca {
+			display: flex;
+			align-items: center;
+			gap: 8px;
+			flex: none;
+			cursor: pointer;
+			user-select: none;
+			font-size: 12px;
+			font-weight: 600;
+		}
+
+		.modo-busca input {
+			position: absolute;
+			opacity: 0;
+			pointer-events: none;
+		}
+
+		.mb-lbl {
+			color: var(--mut);
+			transition: color 0.15s;
+		}
+
+		.mb-sw {
+			position: relative;
+			width: 40px;
+			height: 22px;
+			border-radius: 999px;
+			background: #facc15;
+			box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+			transition: background 0.15s;
+		}
+
+		.mb-sw::after {
+			content: "";
+			position: absolute;
+			top: 3px;
+			left: 3px;
+			width: 16px;
+			height: 16px;
+			border-radius: 50%;
+			background: #1a1500;
+			transition: transform 0.18s;
+		}
+
+		.modo-busca input:checked+.mb-sw::after {
+			transform: translateX(18px);
+		}
+
+		.modo-busca input:focus-visible+.mb-sw {
+			outline: 2px solid #fff;
+			outline-offset: 2px;
+		}
+
+		.mb-on {
+			color: #facc15;
+		}
+
+		.modo-busca input:checked~.mb-on {
+			color: var(--mut);
+		}
+
+		.modo-busca input:checked~.mb-lc {
+			color: #facc15;
 		}
 
 		.view {
@@ -954,6 +1106,76 @@
 		select.inp-nome option:disabled {
 		color: var(--mut);
 		}
+		.sys-resumo {
+			display: grid;
+			gap: 14px;
+			margin-bottom: 22px;
+		}
+
+		.sys-sec h3 {
+			margin: 0 0 8px;
+			font-size: 12px;
+			font-weight: 700;
+			color: var(--mut);
+			text-transform: uppercase;
+			letter-spacing: 0.5px;
+		}
+
+		.sys-grid {
+			display: grid;
+			grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+			gap: 10px;
+		}
+
+		.sys-card {
+			background: var(--panel);
+			border: 1px solid var(--line);
+			border-radius: 12px;
+			padding: 12px 14px;
+			min-width: 0;
+		}
+
+		.sys-card b {
+			display: block;
+			font-size: 22px;
+			line-height: 1.2;
+		}
+
+		.sys-card span {
+			font-size: 12px;
+			color: var(--mut);
+		}
+
+		.sys-card.warn b {
+			color: #facc15;
+		}
+
+		.sys-list {
+			background: var(--panel);
+			border: 1px solid var(--line);
+			border-radius: 12px;
+			padding: 6px 14px;
+			font-size: 13px;
+		}
+
+		.sys-list div {
+			display: flex;
+			justify-content: space-between;
+			gap: 12px;
+			padding: 6px 0;
+			border-bottom: 1px solid var(--line);
+		}
+
+		.sys-list div:last-child {
+			border-bottom: 0;
+		}
+
+		.sys-list div span:last-child {
+			color: var(--mut);
+			text-align: right;
+			word-break: break-all;
+		}
+
 		.set-card {
 			background: var(--panel);
 			border: 1px solid var(--line);
@@ -1799,12 +2021,13 @@
 		}
 
 		body.modo-mini {
-			grid-template-rows: 0 0 0 48px;
-			grid-template-areas: "title" "aviso" "body" "player";
+			grid-template-rows: 0 0 0 0 48px;
+			grid-template-areas: "title" "aviso" "fila" "body" "player";
 		}
 
 		body.modo-mini .titlebar,
 		body.modo-mini .aviso,
+		body.modo-mini .fila-barra,
 		body.modo-mini .body,
 		body.modo-mini .player {
 			display: none !important;
@@ -2040,7 +2263,7 @@
 		}
 
 		body.modo-mini.mini-lista-on {
-			grid-template-rows: 0 0 minmax(0, 1fr) 48px;
+			grid-template-rows: 0 0 0 minmax(0, 1fr) 48px;
 		}
 
 		body.modo-mini.mini-lista-on .mini-lista {
@@ -2329,6 +2552,18 @@
 	<div class="aviso" id="aviso-sessao">
 		<span>⚠️ Sua sessão do Deezer venceu. Os downloads vão falhar até você entrar de novo.</span>
 		<button type="button" id="aviso-sessao-btn">Entrar novamente</button>
+		<button type="button" id="aviso-retestar" style="display: none">Testar conexão novamente</button>
+		<button type="button" class="aviso-x" id="aviso-fechar" title="Fechar aviso" aria-label="Fechar aviso">✕</button>
+	</div>
+
+	<div class="fila-barra" id="fila-barra">
+		<div class="fila-prog"><i id="fila-prog-i"></i></div>
+		<div class="fila-lin">
+			<span class="fila-tit" id="fila-tit">Fila de downloads</span>
+			<span class="fila-num" id="fila-num"></span>
+			<button type="button" class="pri" id="fila-retomar">Retomar</button>
+			<button type="button" id="fila-cancelar">Cancelar</button>
+		</div>
 	</div>
 
 	<!-- ==========================================================================
@@ -2369,7 +2604,7 @@
 					</svg>Downloads</a>
 				<a data-view="settings"><svg class="i">
 						<use href="#i-sliders" />
-					</svg>Configurações</a>
+					</svg>Sistema</a>
 			</nav>
 		</aside>
 
@@ -2380,6 +2615,12 @@
 						<use href="#i-search" />
 					</svg>
 					<input id="q" type="search" placeholder="Artistas, faixas, álbuns, playlists..." />
+					<label class="modo-busca" title="Online = Deezer · Local = suas playlists e álbuns (.m3u8)">
+						<span class="mb-lbl mb-on">Online</span>
+						<input type="checkbox" id="q-modo" />
+						<span class="mb-sw"></span>
+						<span class="mb-lbl mb-lc">Local</span>
+					</label>
 				</div>
 			</div>
 
@@ -2406,6 +2647,7 @@
 							<th style="width: 36px" data-sort="idx">#</th>
 							<th data-sort="text">Título</th>
 							<th data-sort="text">Álbum</th>
+							<th data-sort="text" id="th-pl" style="display:none">Playlists</th>
 							<th data-sort="text">Tipo</th>
 							<th style="width: 170px"></th>
 						</tr>
@@ -2761,8 +3003,11 @@
 			<!-- VIEW: Configurações -->
 			<section class="view" id="v-settings">
 				<div class="sec-h">
-					<h2>Configurações</h2>
+					<h2>Sistema</h2>
+					<button type="button" class="btn-ghost" id="sys-refresh">↻ Atualizar resumo</button>
 				</div>
+
+				<div id="sys-resumo" class="sys-resumo"><small style="color:var(--mut)">Carregando resumo...</small></div>
 
 				<form id="f-settings" class="set" autocomplete="off">
 					<fieldset class="set-card">
@@ -3181,4 +3426,4 @@
 	<script src="./index.js"></script>
 </body>
 
-</html>
+</html>
