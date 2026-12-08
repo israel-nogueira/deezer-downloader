@@ -16,6 +16,12 @@ const LOG = createLogger(path.join(app.getPath('userData'), 'logs'));
 const lg = LOG.child('main');
 const dlg = LOG.child('download');
 lg.info('logs em ' + LOG.arquivo());
+// Aba Processos: repassa cada linha de log (info/warn/error) à janela, ao vivo
+LOG.ouvir((e) => {
+  try {
+    if (janelaPrincipal && !janelaPrincipal.isDestroyed()) janelaPrincipal.webContents.send('log:linha', e);
+  } catch (err) { /* janela fechando */ }
+});
 app.on('child-process-gone', (e, d) => lg.error('child-process-gone', d));
 // Vigia do processo principal: avisa se o loop de eventos ficar bloqueado (I/O síncrono, travamento)
 let _vigiaT = Date.now();
@@ -615,7 +621,13 @@ async function filaTick(despachar = true) {
     filaTicking = false;
   }
 }
-setInterval(() => filaTick().catch(() => { }), 1500).unref();
+setInterval(() => {
+  const t0 = Date.now();
+  filaTick().catch(() => { }).then(() => {
+    const ms = Date.now() - t0;
+    if (ms > 300) LOG.child('perf').warn(`filaTick levou ${ms}ms`);
+  });
+}, 1500).unref();
 
 function filaAlvo(i) {
   const b = i.body || {};
@@ -2214,7 +2226,8 @@ app.whenReady().then(() => {
         album: { id: t.albumId, title: t.album }
       }));
     },
-    log: LOG.child('organizer')
+    log: LOG.child('organizer'),
+    perf: LOG.child('perf')
   });
   organizerRef = organizer;
 
@@ -2261,6 +2274,8 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('favorites:datas', () => datasLer());
   ipcMain.handle('log:abrir', () => shell.openPath(LOG.dir));
+  ipcMain.handle('logs:carregar', () => ({ entries: LOG.lerDia(1500), seq: LOG.seq() }));
+  ipcMain.handle('logs:limpar', () => ({ ok: LOG.limpar() }));
 
   ipcMain.handle('album:registrar', (event, album) => organizer.registrarAlbum(album || {}));
   ipcMain.handle('playlist:registrar', (event, pl) => organizer.registrarPlaylist(pl || {}));

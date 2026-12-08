@@ -1858,6 +1858,118 @@
 			gap: 10px;
 		}
 
+		/* Processos: filtros + feed de logs */
+		.pr-filtros {
+			display: flex;
+			flex-wrap: wrap;
+			gap: 8px;
+			margin-bottom: 14px;
+		}
+
+		.pr-chip {
+			border: 1px solid var(--line);
+			border-radius: 999px;
+			padding: 5px 14px;
+			font-size: 12px;
+			font-weight: 600;
+			color: var(--mut);
+			transition: 0.15s;
+		}
+
+		.pr-chip:hover {
+			border-color: var(--txt);
+			color: var(--txt);
+		}
+
+		.pr-chip.on {
+			background: var(--acc);
+			border-color: var(--acc);
+			color: #111;
+		}
+
+		.pr-logs-h {
+			display: flex;
+			align-items: center;
+			gap: 10px;
+			margin: 18px 0 8px;
+		}
+
+		.pr-logs-h h3 {
+			font-size: 12px;
+			font-weight: 700;
+			color: var(--mut);
+			text-transform: uppercase;
+			letter-spacing: 0.5px;
+		}
+
+		.pr-logs-h span {
+			font-size: 12px;
+			color: var(--mut);
+		}
+
+		.pr-log {
+			background: var(--panel);
+			border: 1px solid var(--line);
+			border-radius: 12px;
+			padding: 6px 0;
+			max-height: 55vh;
+			overflow-y: auto;
+			font-family: Consolas, "Courier New", monospace;
+			font-size: 12px;
+		}
+
+		.pr-log .lg {
+			display: grid;
+			grid-template-columns: 86px 54px 92px 1fr;
+			gap: 8px;
+			padding: 3px 12px;
+			align-items: baseline;
+		}
+
+		.pr-log .lg:hover {
+			background: var(--panel2);
+		}
+
+		.pr-log .lg .h,
+		.pr-log .lg .tg {
+			color: var(--mut);
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+
+		.pr-log .lg .n {
+			font-weight: 700;
+		}
+
+		.pr-log .lg .m {
+			word-break: break-word;
+			white-space: pre-wrap;
+		}
+
+		.pr-log .lg.info .n {
+			color: var(--mut);
+		}
+
+		.pr-log .lg.ok .n {
+			color: var(--spotify);
+		}
+
+		.pr-log .lg.warn .n {
+			color: #facc15;
+		}
+
+		.pr-log .lg.error .n,
+		.pr-log .lg.error .m {
+			color: #f87171;
+		}
+
+		.pr-log-vazio {
+			padding: 14px;
+			color: var(--mut);
+			font-family: inherit;
+		}
+
 		#lc-rows tr.row.so-online {
 			opacity: 0.5;
 		}
@@ -2878,7 +2990,7 @@
 					</svg>Artistas</a>
 				<a data-view="downloads"><svg class="i">
 						<use href="#i-download" />
-					</svg>Downloads</a>
+					</svg>Processos</a>
 				<a data-view="settings"><svg class="i">
 						<use href="#i-sliders" />
 					</svg>Sistema</a>
@@ -3268,17 +3380,33 @@
 				</table>
 			</section>
 
-			<!-- VIEW: Downloads -->
+			<!-- VIEW: Processos (downloads + logs do sistema) -->
 			<section class="view" id="v-downloads">
 				<div class="sec-h">
-					<h2>Downloads</h2>
+					<h2>Processos</h2>
 					<button type="button" class="btn-ghost" id="dl-clear" style="margin-left: auto">Limpar
 						erros</button>
 				</div>
-				<div class="dlist" id="dl-favq"></div>
-				<div class="pager" id="dl-favq-pager"></div>
-				<div class="dlist" id="dl-list"></div>
-				<div class="pager" id="dl-pager"></div>
+				<div class="pr-filtros" id="pr-filtros">
+					<button type="button" class="pr-chip on" data-f="tudo">Tudo</button>
+					<button type="button" class="pr-chip" data-f="downloads">Downloads</button>
+					<button type="button" class="pr-chip" data-f="sucesso">Sucesso</button>
+					<button type="button" class="pr-chip" data-f="erros">Erros</button>
+					<button type="button" class="pr-chip" data-f="avisos">Avisos</button>
+					<button type="button" class="pr-chip" data-f="sistema">Sistema</button>
+				</div>
+				<div id="pr-dl">
+					<div class="dlist" id="dl-favq"></div>
+					<div class="pager" id="dl-favq-pager"></div>
+					<div class="dlist" id="dl-list"></div>
+					<div class="pager" id="dl-pager"></div>
+				</div>
+				<div class="pr-logs-h">
+					<h3>Logs do sistema</h3>
+					<span id="lg-count"></span>
+					<button type="button" class="btn-ghost" id="lg-clear" style="margin-left: auto">Limpar logs</button>
+				</div>
+				<div class="pr-log" id="lg-list"><small style="color:var(--mut)">Carregando logs...</small></div>
 			</section>
 
 			<!-- VIEW: Configurações -->

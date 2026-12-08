@@ -37,7 +37,18 @@ const FAVS_FILE = 'mais-queridas.m3u8';
 const FAVS_REL = path.join('Playlists', FAVS_FILE);
 const FAVS_TITLE = 'mais-queridas';
 
-module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback, log = console }) => {
+module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback, log = console, perf = log }) => {
+  // Medição de desempenho: registra (tag perf) tarefas periódicas que passam de 300 ms (tempo total, inclui esperas de rede)
+  const medir = (nome, fn) => async () => {
+    const t0 = Date.now();
+    try {
+      return await fn();
+    } finally {
+      const ms = Date.now() - t0;
+      if (ms > 300) perf.warn(`${nome} levou ${ms}ms`);
+    }
+  };
+
   // ==========================================================================
   // MUTEX
   // ==========================================================================
@@ -1498,6 +1509,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     if (busy) return parar('organizador ocupado há 2s (travou?)');
 
     if (recuperando) return parar('ainda em andamento (travou?)');
+    if (corrigindo) return; // correção manual em andamento: o organizer espera
     if (Date.now() - ultimaRecuperacao < COOLDOWN) return;
     recuperando = true;
 
@@ -2451,6 +2463,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
 
     // ---- Índice de faixas ----
     const idx = readIndex();
+    const detPend = classificarPendentes(pend, idx.tracks);
     const ids = Object.keys(idx.tracks);
     let offline = 0;
     let semAlbumId = 0;
@@ -2485,7 +2498,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
       disco: { faixas: nAudio, bytes, porExt, mediaBytes: nAudio ? Math.round(bytes / nAudio) : 0 },
       duracao: { segundos: durTotal, faixasComDuracao: comDur, faixasSemDuracao: semDur },
       artistas: { total: porArtista.size, top: topArtistas },
-      albuns: { total: albuns.length, comDisco: albunsComDisco, orfaos: albunsOrfaos, pendentes: pend.length, duplicados },
+      albuns: { total: albuns.length, comDisco: albunsComDisco, orfaos: albunsOrfaos, pendentes: pend.length, pendentesDet: detPend, duplicados },
       playlists: { total: playlists.length, vazias: playlistsVazias, faixas: faixasEmPlaylists, top: topPlaylists },
       favoritas,
       indice: { total: ids.length, offline, semAlbumId, semArtistId, processadas: (idx.tasks || []).length },
@@ -3255,27 +3268,27 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
       repararM3u8().catch((e) => log.warn('organizer/m3u8: erro no reparo: ' + e.message));
 
       setInterval(
-        () => organizeOnce().catch((e) => log.warn('organizer: erro: ' + (e && e.stack ? e.stack : e))),
+        () => medir('organizeOnce', organizeOnce)().catch((e) => log.warn('organizer: erro: ' + (e && e.stack ? e.stack : e))),
         ORG_INTERVAL
       ).unref();
 
       setInterval(
-        () => vigiarDownloads().catch((e) => log.warn('organizer/vigia: erro: ' + (e && e.stack ? e.stack : e))),
+        () => medir('vigiarDownloads', vigiarDownloads)().catch((e) => log.warn('organizer/vigia: erro: ' + (e && e.stack ? e.stack : e))),
         ORG_INTERVAL
       ).unref();
 
       setInterval(
-        () => recuperarFalhas().catch((e) => log.warn('organizer/recuperar: erro: ' + (e && e.stack ? e.stack : e))),
+        () => medir('recuperarFalhas', recuperarFalhas)().catch((e) => log.warn('organizer/recuperar: erro: ' + (e && e.stack ? e.stack : e))),
         ORG_INTERVAL
       ).unref();
 
       setInterval(
-        () => fecharAlbuns().catch((e) => log.warn('organizer/m3u8: erro: ' + e.message)),
+        () => medir('fecharAlbuns', fecharAlbuns)().catch((e) => log.warn('organizer/m3u8: erro: ' + e.message)),
         ORG_INTERVAL
       ).unref();
 
       setInterval(
-        () => fecharPlaylists().catch((e) => log.warn('organizer/playlist: erro: ' + e.message)),
+        () => medir('fecharPlaylists', fecharPlaylists)().catch((e) => log.warn('organizer/playlist: erro: ' + e.message)),
         ORG_INTERVAL
       ).unref();
     })();
@@ -3296,6 +3309,59 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     }
     return { pendentes: pend.length, duplicados: [...grupos.values()].filter((n) => n > 1).length };
   };
+
+  // Detalha os álbuns pendentes (só índice/cache em memória, sem tocar no disco):
+  //  parciais = têm só parte das faixas; aguardando = nenhuma faixa ainda; completos = todas as faixas, mas não fechou (API/m3u8)
+  const classificarPendentes = (lista, tracks) => {
+    const r = { parciais: 0, aguardando: 0, completos: 0 };
+    for (const a of lista || readAlbuns()) {
+      const ids = Array.isArray(a.trackIds) ? a.trackIds : [];
+      let pres = 0;
+      for (const id of ids) if (relDe((tracks || readIndex().tracks)[id]) || acharFaixaCache.get(String(id))) pres++;
+      if (!pres) r.aguardando++;
+      else if (pres < ids.length) r.parciais++;
+      else r.completos++;
+    }
+    return r;
+  };
+
+  // Espera o organizer terminar a recuperação de falhas (em vez de dar erro ao usuário)
+  const aguardarRecuperacao = async (limiteMs = 120000) => {
+    if (!recuperando) return true;
+    log.log('organizer/corrigir: aguardando o organizer terminar a recuperação de falhas...');
+    const ini = Date.now();
+    while (recuperando && Date.now() - ini < limiteMs) await new Promise((r) => setTimeout(r, 500));
+    return !recuperando;
+  };
+
+  // "Fechar como parcial": álbuns incompletos que já têm .m3u8 saem da lista de pendentes
+  const fecharComoParcial = () =>
+    withAlbuns(async () => {
+      const base = getBasePath();
+      if (!base) return { fechados: 0, semM3u8: 0 };
+      const list = readAlbuns();
+      const { tracks } = readIndex();
+      const restantes = [];
+      let fechados = 0;
+      let semM3u8 = 0;
+      for (const a of list) {
+        const ids = Array.isArray(a.trackIds) ? a.trackIds : [];
+        let pres = 0;
+        for (const id of ids) if (relDe(tracks[id]) || acharFaixaCache.get(String(id))) pres++;
+        if (pres > 0 && pres < ids.length) {
+          const rel = m3u8DoAlbum(a);
+          if (rel && fs.existsSync(path.join(base, rel))) {
+            fechados++;
+            log.log(`organizer/corrigir: álbum "${a.title}" fechado como parcial (${pres}/${ids.length})`);
+            continue;
+          }
+          semM3u8++;
+        }
+        restantes.push(a);
+      }
+      if (fechados) writeAlbuns(restantes);
+      return { fechados, semM3u8 };
+    });
 
   const contarSemIds = () => {
     let semAlbum = 0;
@@ -3361,7 +3427,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
       switch (tipo) {
         case 'albuns-pendentes':
         case 'albuns-duplicados': {
-          if (recuperando) return { ok: false, error: 'O organizer está recuperando downloads com falha. Tente de novo em instantes.' };
+          if (!(await aguardarRecuperacao())) return { ok: false, error: 'O organizer ainda está processando downloads. Tente de novo em instantes.' };
           const antes = contarRegistroAlbuns();
           await fecharAlbuns();
           const depois = contarRegistroAlbuns();
@@ -3374,17 +3440,32 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
                 : 'Álbuns duplicados unificados.',
             };
           }
+          const det = classificarPendentes();
           return {
             ok: true,
             msg: depois.pendentes
-              ? `${antes.pendentes - depois.pendentes} álbum(ns) fechado(s); ${depois.pendentes} ainda aguardando faixas (álbum incompleto ou registrado há menos de 24 h).`
+              ? `${antes.pendentes - depois.pendentes} álbum(ns) fechado(s); ${depois.pendentes} ainda pendente(s): ${det.parciais} incompleto(s) (faltam faixas no disco), ${det.aguardando} aguardando faixas (registrados há menos de 24 h) e ${det.completos} com todas as faixas, mas sem resposta da API do Deezer.`
               : 'Todos os álbuns pendentes foram fechados.',
+          };
+        }
+
+        case 'albuns-parcial': {
+          if (!(await aguardarRecuperacao())) return { ok: false, error: 'O organizer ainda está processando downloads. Tente de novo em instantes.' };
+          await fecharAlbuns();
+          const { fechados, semM3u8 } = await fecharComoParcial();
+          log.log(`organizer/corrigir: ${fechados} álbum(ns) fechado(s) como parcial, ${semM3u8} sem .m3u8`);
+          return {
+            ok: true,
+            msg: fechados
+              ? `${fechados} álbum(ns) incompleto(s) fechado(s) como parcial.${semM3u8 ? ` ${semM3u8} continuam pendentes (sem .m3u8 gerado).` : ''}`
+              : 'Nenhum álbum incompleto com .m3u8 para fechar.',
           };
         }
 
         case 'albuns-orfaos': {
           // 1º tenta refazer os .m3u8 que têm faixa no disco; o que sobrar sem faixa é apagado
-          if (!recuperando) await fecharAlbuns();
+          if (!(await aguardarRecuperacao())) return { ok: false, error: 'O organizer ainda está processando downloads. Tente de novo em instantes.' };
+          await fecharAlbuns();
           let apagados = 0;
           for (const a of listarM3u8(path.join(base, 'Albuns'), '')) {
             const abs = path.join(base, a.rel);

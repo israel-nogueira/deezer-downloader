@@ -9,6 +9,9 @@ contextBridge.exposeInMainWorld('api', {
   // ===== Log =====
   log: (nivel, msg, dado) => ipcRenderer.send('log:renderer', nivel, msg, dado),
   logAbrir: () => ipcRenderer.invoke('log:abrir'),
+  logsCarregar: () => ipcRenderer.invoke('logs:carregar'),
+  logsLimpar: () => ipcRenderer.invoke('logs:limpar'),
+  onLog: (cb) => ipcRenderer.on('log:linha', (e, l) => cb(l)),
   favoritesDatas: () => ipcRenderer.invoke('favorites:datas'),
 
   // ===== Janela (titlebar customizada) =====

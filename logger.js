@@ -8,6 +8,12 @@ const path = require('path');
 
 const NIVEIS = { debug: 10, info: 20, warn: 30, error: 40 };
 
+// Linhas "de sucesso" (para o filtro Sucesso da aba Processos): info que indica algo concluído
+const RE_OK = /(conclu[ií]d|organizada|criado|\bOK\b|registrada|removid|apagad|fechado|reconstru[ií]d|movida|atualizado)/i;
+const ehSucesso = (nivel, msg) => nivel === 'info' && RE_OK.test(msg) && !/PARCIAL/.test(msg);
+const RE_LINHA = /^(\d{2}:\d{2}:\d{2}\.\d{3}) (DEBUG|INFO|WARN|ERROR) +\[([^\]]+)\] (.*)$/;
+const RE_REPETIDO = /^(\d{2}:\d{2}:\d{2}\.\d{3}) --- +(.*)$/;
+
 function createLogger(dir, { keepDays = 7 } = {}) {
   try { fs.mkdirSync(dir, { recursive: true }); } catch (e) { /* segue só no console */ }
 
@@ -40,6 +46,16 @@ function createLogger(dir, { keepDays = 7 } = {}) {
   let ultimaLinha = '';
   let repetidas = 0;
 
+  // Ouvintes ao vivo (aba Processos): recebem cada linha info/warn/error gravada
+  let seq = 0;
+  const ouvintes = new Set();
+  const ouvir = (fn) => { ouvintes.add(fn); return () => ouvintes.delete(fn); };
+  const emitir = (nivel, tag, msg, hora) => {
+    if (NIVEIS[nivel] < NIVEIS.info || !ouvintes.size) { seq++; return; }
+    const e = { n: ++seq, t: Date.now(), hora, nivel, tag, msg, ok: ehSucesso(nivel, msg) };
+    ouvintes.forEach((fn) => { try { fn(e); } catch (err) { /* ignora */ } });
+  };
+
   const gravar = (linha) => {
     try { fs.appendFileSync(arquivoDoDia(agora().dia), linha + '\n'); } catch (e) { /* ignora */ }
   };
@@ -49,6 +65,7 @@ function createLogger(dir, { keepDays = 7 } = {}) {
       const l = `${hora} ---   ... repetido ${repetidas}x: ${ultimaLinha}`;
       gravar(l);
       console.log(l);
+      emitir('info', 'log', `... repetido ${repetidas}x: ${ultimaLinha}`, hora);
     }
     repetidas = 0;
   };
@@ -67,6 +84,7 @@ function createLogger(dir, { keepDays = 7 } = {}) {
     const { hora } = agora();
     const linha = `${hora} ${nivel.toUpperCase().padEnd(5)} [${tag}] ${texto}${dado(d)}`;
     gravar(linha);
+    emitir(nivel, tag, texto + dado(d), hora);
     if (NIVEIS[nivel] >= NIVEIS.info) {
       (nivel === 'error' ? console.error : nivel === 'warn' ? console.warn : console.log)(linha);
     }
@@ -80,7 +98,49 @@ function createLogger(dir, { keepDays = 7 } = {}) {
     error: (m, d) => escrever('error', tag, m, d)
   });
 
-  return { child, dir, arquivo: () => arquivoDoDia(agora().dia), fechar: fecharRepeticao };
+  // Últimas linhas (info/warn/error) do arquivo de hoje, já parseadas
+  const lerDia = (max = 1500) => {
+    const arq = arquivoDoDia(agora().dia);
+    let txt = '';
+    try {
+      const st = fs.statSync(arq);
+      const TAM = 2 * 1024 * 1024; // só o final do arquivo (evita ler logs enormes)
+      const ini = Math.max(0, st.size - TAM);
+      const fd = fs.openSync(arq, 'r');
+      try {
+        const buf = Buffer.alloc(st.size - ini);
+        fs.readSync(fd, buf, 0, buf.length, ini);
+        txt = buf.toString('utf8');
+      } finally { fs.closeSync(fd); }
+    } catch (e) { return []; }
+
+    const [Y, M, D] = agora().dia.split('-').map(Number);
+    const out = [];
+    for (const l of txt.split(/\r?\n/)) {
+      let m = RE_LINHA.exec(l);
+      let nivel, tag, msg, hora;
+      if (m) { hora = m[1]; nivel = m[2].toLowerCase(); tag = m[3]; msg = m[4]; }
+      else if ((m = RE_REPETIDO.exec(l))) { hora = m[1]; nivel = 'info'; tag = 'log'; msg = m[2]; }
+      else continue;
+      if (nivel === 'debug') continue;
+      const [h, mi, sAndMs] = hora.split(':');
+      const t = new Date(Y, M - 1, D, Number(h), Number(mi), Math.floor(Number(sAndMs))).getTime();
+      out.push({ n: 0, t, hora, nivel, tag, msg, ok: ehSucesso(nivel, msg) });
+    }
+    return out.slice(-max);
+  };
+
+  // Esvazia o arquivo de hoje (os dias anteriores seguem a retenção normal)
+  const limpar = () => {
+    try {
+      fecharRepeticao();
+      fs.writeFileSync(arquivoDoDia(agora().dia), '');
+      ultimaChave = '';
+      return true;
+    } catch (e) { return false; }
+  };
+
+  return { child, dir, arquivo: () => arquivoDoDia(agora().dia), fechar: fecharRepeticao, ouvir, lerDia, limpar, seq: () => seq };
 }
 
 module.exports = createLogger;

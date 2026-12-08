@@ -437,6 +437,7 @@
 		if (name === 'favs') renderFavs();
 		if (name === 'settings') verificarContaNaTela();
 		if (name === 'settings') carregarResumoSistema();
+		if (name === 'downloads') prAbrir();
 		if (name === 'explore') carregarExplorar(); // <-- ADICIONE
 		if (name === 'favs' || name === 'playlists' || name === 'albums') onAbrirAbas(name);
 		marcarTocando();
@@ -2069,7 +2070,7 @@
 			const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
 			return h >= 24 ? `${Math.floor(h / 24)}d ${h % 24}h ${m}min` : `${h}h ${m}min`;
 		};
-		const card = (v, l, warn, fix) => `<div class="sys-card${warn ? " warn" : ""}"><b>${esc(String(v))}</b><span>${esc(l)}</span>${warn && fix ? `<button type="button" class="btn-ghost sys-fix" data-fix="${fix}">Corrigir</button>` : ""}</div>`;
+		const card = (v, l, warn, fix, fix2) => `<div class="sys-card${warn ? " warn" : ""}"><b>${esc(String(v))}</b><span>${esc(l)}</span>${warn && fix ? `<button type="button" class="btn-ghost sys-fix" data-fix="${fix}">Corrigir</button>` : ""}${warn && fix2 ? `<button type="button" class="btn-ghost sys-fix" data-fix="${fix2.tipo}">${esc(fix2.rotulo)}</button>` : ""}</div>`;
 		const sec = (t, inner) => `<div class="sys-sec"><h3>${esc(t)}</h3>${inner}</div>`;
 		const grid = (cards) => `<div class="sys-grid">${cards.join("")}</div>`;
 		const lista = (rows) => `<div class="sys-list">${rows.map(([a, b]) => `<div><span>${esc(a)}</span><span>${esc(b)}</span></div>`).join("")}</div>`;
@@ -2094,7 +2095,7 @@
 				card(exts || "—", "formatos"),
 			])),
 			sec("Pendências e saúde", grid([
-				card(nf(al.pendentes), "álbuns registrados pendentes", al.pendentes > 0, "albuns-pendentes"),
+				card(nf(al.pendentes), "álbuns registrados pendentes" + (al.pendentesDet ? ` (${nf(al.pendentesDet.parciais)} incompletos · ${nf(al.pendentesDet.aguardando)} aguardando faixas · ${nf(al.pendentesDet.completos)} sem resposta da API)` : ""), al.pendentes > 0, "albuns-pendentes", al.pendentesDet && al.pendentesDet.parciais > 0 ? { tipo: "albuns-parcial", rotulo: "Fechar como parcial" } : null),
 				card(nf(al.duplicados), "álbuns com nome duplicado", al.duplicados > 0, "albuns-duplicados"),
 				card(nf(al.orfaos), "álbuns sem faixa no disco", al.orfaos > 0, "albuns-orfaos"),
 				card(nf(pl.vazias), "playlists vazias", pl.vazias > 0, "playlists-vazias"),
@@ -2138,6 +2139,7 @@
 
 	// Botões "Corrigir" dos cards (delegação: o resumo é redesenhado a cada atualização)
 	const CORRECOES_COM_CONFIRMACAO = {
+		"albuns-parcial": { titulo: "Fechar álbuns como parcial", msg: "Os álbuns incompletos mantêm o .m3u8 com as faixas que existem no disco e saem da lista de pendentes. Se uma faixa faltante for baixada depois, o álbum não será completado sozinho.", textoOk: "Fechar como parcial" },
 		"albuns-orfaos": { titulo: "Remover álbuns sem faixa", msg: "Os .m3u8 de álbuns que não têm nenhuma faixa no disco serão apagados. As músicas não são afetadas.", textoOk: "Remover" },
 		"playlists-vazias": { titulo: "Remover playlists vazias", msg: "As playlists sem nenhuma faixa serão apagadas.", textoOk: "Remover" },
 		"faixas-faltando": { titulo: "Limpar faixas faltando", msg: "As linhas dos .m3u8 (álbuns e playlists) que apontam para arquivos que não existem mais serão removidas. As músicas no disco não são afetadas.", textoOk: "Limpar" },
@@ -2150,7 +2152,7 @@
 		if (conf && !(await pedirConfirmacao(conf))) return;
 		const rotulo = bt.textContent;
 		bt.disabled = true;
-		bt.textContent = "Corrigindo...";
+		bt.textContent = "Processando...";
 		try {
 			let r;
 			if (tipo === "fila") {
@@ -2932,6 +2934,114 @@
 		favQ.itens.filter((x) => x.estado === "err").forEach((x) => favQRemover(x.id));
 		lastTasks.forEach((t) => stateMap(t.state) === "err" && dlHidden.add(String(t.id)));
 		renderQueue(lastTasks);
+	});
+
+
+	/* ==========================================================================
+		PROCESSOS: filtro + feed de logs do sistema
+		========================================================================== */
+	let prFiltro = "tudo";
+	let lgItens = [];
+	let lgSeq = 0;
+	let lgCarregado = false;
+	let lgCarregando = false;
+	let lgPend = []; // linhas ao vivo recebidas antes do arquivo do dia terminar de carregar
+	let lgTimer = null;
+	const LG_MAX = 1500; // linhas mantidas na memória da tela
+	const LG_VIS = 500; // linhas desenhadas
+
+	const lgPasse = (e) => {
+		switch (prFiltro) {
+			case "downloads": return e.tag === "download";
+			case "sucesso": return !!e.ok;
+			case "erros": return e.nivel === "error";
+			case "avisos": return e.nivel === "warn";
+			case "sistema": return e.tag !== "download";
+			default: return true;
+		}
+	};
+
+	function lgRender() {
+		const box = document.getElementById("lg-list");
+		if (!box) return;
+		const perto = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+		const lista = lgItens.filter(lgPasse);
+		const cnt = document.getElementById("lg-count");
+		if (cnt) cnt.textContent = lista.length ? `${lista.length.toLocaleString("pt-BR")} linha(s)` : "";
+		if (!lista.length) {
+			box.innerHTML = '<div class="pr-log-vazio">Nenhum log para este filtro.</div>';
+			return;
+		}
+		const rot = { info: "INFO", warn: "WARN", error: "ERRO" };
+		box.innerHTML = lista.slice(-LG_VIS).map((e) => {
+			const cls = e.ok ? "ok" : e.nivel;
+			return `<div class="lg ${cls}"><span class="h">${esc(String(e.hora || "").slice(0, 8))}</span><span class="n">${e.ok ? "OK" : rot[e.nivel] || esc(e.nivel)}</span><span class="tg" title="${esc(e.tag)}">${esc(e.tag)}</span><span class="m">${esc(e.msg)}</span></div>`;
+		}).join("");
+		if (perto) box.scrollTop = box.scrollHeight;
+	}
+
+	function lgAgendar() {
+		if (lgTimer) return;
+		lgTimer = setTimeout(() => {
+			lgTimer = null;
+			const v = document.getElementById("v-downloads");
+			if (v && v.classList.contains("on")) lgRender();
+		}, 250);
+	}
+
+	function lgAdd(e) {
+		if (!lgCarregado) {
+			lgPend.push(e);
+			if (lgPend.length > LG_MAX) lgPend.shift();
+			return;
+		}
+		if (e.n <= lgSeq) return;
+		lgSeq = e.n;
+		lgItens.push(e);
+		if (lgItens.length > LG_MAX) lgItens.splice(0, lgItens.length - LG_MAX);
+		lgAgendar();
+	}
+	if (backend.onLog) backend.onLog(lgAdd);
+
+	async function prAbrir() {
+		if (!lgCarregado && !lgCarregando && backend.logsCarregar) {
+			lgCarregando = true;
+			let r = null;
+			try { r = await backend.logsCarregar(); } catch (e) { r = null; }
+			lgCarregando = false;
+			lgItens = (r && Array.isArray(r.entries)) ? r.entries : [];
+			lgSeq = (r && r.seq) || 0;
+			lgCarregado = true;
+			const pend = lgPend;
+			lgPend = [];
+			pend.forEach(lgAdd);
+		}
+		lgRender();
+		const box = document.getElementById("lg-list");
+		if (box) box.scrollTop = box.scrollHeight;
+	}
+
+	document.getElementById("pr-filtros")?.addEventListener("click", (e) => {
+		const bt = e.target.closest(".pr-chip");
+		if (!bt) return;
+		prFiltro = bt.dataset.f;
+		document.querySelectorAll("#pr-filtros .pr-chip").forEach((b) => b.classList.toggle("on", b === bt));
+		const dl = document.getElementById("pr-dl");
+		if (dl) dl.style.display = prFiltro === "tudo" || prFiltro === "downloads" ? "" : "none";
+		lgRender();
+		const box = document.getElementById("lg-list");
+		if (box) box.scrollTop = box.scrollHeight;
+	});
+
+	document.getElementById("lg-clear")?.addEventListener("click", async () => {
+		if (!(await pedirConfirmacao({ titulo: "Limpar logs", msg: "O arquivo de log de hoje será esvaziado e a lista zerada. Logs de dias anteriores não são afetados.", textoOk: "Limpar" }))) return;
+		let r = null;
+		try { r = await backend.logsLimpar(); } catch (e) { r = null; }
+		if (r && r.ok) {
+			lgItens = [];
+			lgRender();
+			mostrarToast("Logs limpos");
+		} else mostrarErro("Não foi possível limpar o arquivo de log.");
 	});
 
 	/* ==========================================================================
