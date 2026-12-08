@@ -1624,6 +1624,7 @@
 	const tDur = document.getElementById("t-dur");
 
 	const audio = new Audio();
+	if (window.AudioFX) window.AudioFX.init(audio);
 	audio.volume = vol.value / 100;
 	seek.max = 1000;
 	if (mpSeek) mpSeek.max = 1000;

@@ -3,7 +3,7 @@
 // biblioteca, capas). O servidor nativo vive em server.js; a organização
 // dos downloads (índice, capas, .m3u8, retry) vive em organizer.js.
 
-const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, screen, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, screen, Tray, Menu, nativeImage, protocol, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const createOrganizer = require('./organizer');
@@ -27,6 +27,90 @@ setInterval(() => {
 }, 1000);
 process.on('uncaughtException', (e) => lg.error('uncaughtException', e));
 process.on('unhandledRejection', (e) => lg.error('unhandledRejection', e instanceof Error ? e : String(e)));
+
+// ===== Protocolo dtmedia:// (áudio com CORS para o Web Audio: equalizador e visualizador) =====
+// dtmedia://local/?p=<file:///...>   -> arquivo dentro da basePath (com Range)
+// dtmedia://remote/?u=<https://*.dzcdn.net/...> -> preview do Deezer repassada com CORS
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'dtmedia', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true, bypassCSP: true } }
+]);
+
+const MEDIA_CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'Range',
+  'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges'
+};
+const MEDIA_MIME = { '.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.wav': 'audio/wav' };
+const mediaErro = (status, msg) => new Response(msg || '', { status, headers: MEDIA_CORS });
+
+function mediaLocal(u, request) {
+  const { Readable } = require('stream');
+  const { fileURLToPath } = require('url');
+  const alvo = u.searchParams.get('p') || '';
+  if (!/^file:/i.test(alvo)) return mediaErro(400);
+  const base = getBasePath();
+  if (!base) return mediaErro(403);
+  const abs = path.resolve(fileURLToPath(alvo));
+  const rel = path.relative(path.resolve(base), abs);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return mediaErro(403);
+  const mime = MEDIA_MIME[path.extname(abs).toLowerCase()];
+  if (!mime) return mediaErro(403);
+  let st;
+  try { st = fs.statSync(abs); } catch (e) { return mediaErro(404); }
+  if (!st.isFile()) return mediaErro(404);
+
+  const size = st.size;
+  let start = 0;
+  let end = size - 1;
+  let status = 200;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range') || '');
+  if (m && (m[1] !== '' || m[2] !== '')) {
+    if (m[1] === '') {
+      start = Math.max(0, size - Number(m[2]));
+    } else {
+      start = Number(m[1]);
+      if (m[2] !== '') end = Math.min(Number(m[2]), size - 1);
+    }
+    if (start > end || start >= size) return new Response('', { status: 416, headers: { ...MEDIA_CORS, 'Content-Range': `bytes */${size}` } });
+    status = 206;
+  }
+  if (size === 0) return new Response('', { status: 200, headers: { ...MEDIA_CORS, 'Content-Type': mime, 'Content-Length': '0' } });
+
+  const stream = fs.createReadStream(abs, { start, end });
+  if (request.signal) request.signal.addEventListener('abort', () => stream.destroy(), { once: true });
+  const headers = { ...MEDIA_CORS, 'Content-Type': mime, 'Accept-Ranges': 'bytes', 'Content-Length': String(end - start + 1) };
+  if (status === 206) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+  return new Response(Readable.toWeb(stream), { status, headers });
+}
+
+async function mediaRemoto(u, request) {
+  let alvo;
+  try { alvo = new URL(u.searchParams.get('u') || ''); } catch (e) { return mediaErro(400); }
+  if (alvo.protocol !== 'https:' || !/(^|\.)dzcdn\.net$/i.test(alvo.hostname)) return mediaErro(403);
+  const headers = {};
+  const range = request.headers.get('range');
+  if (range) headers.Range = range;
+  const resp = await net.fetch(alvo.href, { headers, signal: request.signal });
+  const h = new Headers(MEDIA_CORS);
+  for (const k of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+    const v = resp.headers.get(k);
+    if (v) h.set(k, v);
+  }
+  return new Response(resp.body, { status: resp.status, headers: h });
+}
+
+async function tratarDtmedia(request) {
+  try {
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: MEDIA_CORS });
+    const u = new URL(request.url);
+    if (u.hostname === 'local') return mediaLocal(u, request);
+    if (u.hostname === 'remote') return await mediaRemoto(u, request);
+    return mediaErro(404);
+  } catch (e) {
+    lg.warn('dtmedia: ' + (e && e.message ? e.message : e));
+    return mediaErro(500);
+  }
+}
 
 const MINI_W = 640;
 const MINI_H = 48;
@@ -2032,12 +2116,13 @@ function createWindow() {
 
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 
-  // DEBUG (só fora do app empacotado): F12 ou Ctrl+Shift+I abre o DevTools
+  // DEBUG (só fora do app empacotado): F12 ou Ctrl+Shift+I abre o DevTools em janela separada
   if (!app.isPackaged) {
     win.webContents.on('before-input-event', (event, input) => {
       if (input.type !== 'keyDown') return;
       if (input.key === 'F12' || (input.control && input.shift && input.key.toLowerCase() === 'i')) {
-        win.webContents.toggleDevTools();
+        if (win.webContents.isDevToolsOpened()) win.webContents.closeDevTools();
+        else win.webContents.openDevTools({ mode: 'detach' });
         event.preventDefault();
       }
     });
@@ -2076,6 +2161,7 @@ function createWindow() {
 
 
 app.whenReady().then(() => {
+  protocol.handle('dtmedia', tratarDtmedia);
   if (process.platform === 'win32') app.setAppUserModelId('com.local.deezerplayer.v2');
   createSplash();
   splashSet(5, "Iniciando…");
