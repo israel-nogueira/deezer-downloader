@@ -2292,6 +2292,7 @@ app.whenReady().then(() => {
       },
     };
   });
+  ipcMain.handle('system:corrigir', (event, tipo) => organizer.corrigir(String(tipo || '')));
   ipcMain.handle('library:ids', () => organizer.idsOffline());
   ipcMain.handle('library:tasks', () => organizer.tasksProcessadas());
   ipcMain.handle('library:path', (event, id) => organizer.caminhoDe(id));

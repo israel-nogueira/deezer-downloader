@@ -2069,7 +2069,7 @@
 			const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
 			return h >= 24 ? `${Math.floor(h / 24)}d ${h % 24}h ${m}min` : `${h}h ${m}min`;
 		};
-		const card = (v, l, warn) => `<div class="sys-card${warn ? " warn" : ""}"><b>${esc(String(v))}</b><span>${esc(l)}</span></div>`;
+		const card = (v, l, warn, fix) => `<div class="sys-card${warn ? " warn" : ""}"><b>${esc(String(v))}</b><span>${esc(l)}</span>${warn && fix ? `<button type="button" class="btn-ghost sys-fix" data-fix="${fix}">Corrigir</button>` : ""}</div>`;
 		const sec = (t, inner) => `<div class="sys-sec"><h3>${esc(t)}</h3>${inner}</div>`;
 		const grid = (cards) => `<div class="sys-grid">${cards.join("")}</div>`;
 		const lista = (rows) => `<div class="sys-list">${rows.map(([a, b]) => `<div><span>${esc(a)}</span><span>${esc(b)}</span></div>`).join("")}</div>`;
@@ -2094,20 +2094,20 @@
 				card(exts || "—", "formatos"),
 			])),
 			sec("Pendências e saúde", grid([
-				card(nf(al.pendentes), "álbuns registrados pendentes", al.pendentes > 0),
-				card(nf(al.duplicados), "álbuns com nome duplicado", al.duplicados > 0),
-				card(nf(al.orfaos), "álbuns sem faixa no disco", al.orfaos > 0),
-				card(nf(pl.vazias), "playlists vazias", pl.vazias > 0),
-				card(nf(sa.faixasFaltandoNosM3u8), "faixas dos .m3u8 faltando no disco", sa.faixasFaltandoNosM3u8 > 0),
-				card(nf(sa.m3u8SemExtinf), ".m3u8 sem duração (#EXTINF)", sa.m3u8SemExtinf > 0),
-				card(nf(cp.faltando) + " / " + nf(cp.total), "capas faltando / registradas", cp.faltando > 0),
-				card(nf(r.fila && r.fila.pendentes), "downloads pendentes na fila", r.fila && r.fila.pendentes > 0),
+				card(nf(al.pendentes), "álbuns registrados pendentes", al.pendentes > 0, "albuns-pendentes"),
+				card(nf(al.duplicados), "álbuns com nome duplicado", al.duplicados > 0, "albuns-duplicados"),
+				card(nf(al.orfaos), "álbuns sem faixa no disco", al.orfaos > 0, "albuns-orfaos"),
+				card(nf(pl.vazias), "playlists vazias", pl.vazias > 0, "playlists-vazias"),
+				card(nf(sa.faixasFaltandoNosM3u8), "faixas dos .m3u8 faltando no disco", sa.faixasFaltandoNosM3u8 > 0, "faixas-faltando"),
+				card(nf(sa.m3u8SemExtinf), ".m3u8 sem duração (#EXTINF)", sa.m3u8SemExtinf > 0, "m3u8-sem-extinf"),
+				card(nf(cp.faltando) + " / " + nf(cp.total), "capas faltando / registradas", cp.faltando > 0, "capas"),
+				card(nf(r.fila && r.fila.pendentes), "downloads pendentes na fila", r.fila && r.fila.pendentes > 0, "fila"),
 			])),
 			sec("Índice de faixas", grid([
 				card(nf(ix.total), "faixas indexadas"),
 				card(nf(ix.offline), "disponíveis offline"),
-				card(nf(ix.semAlbumId), "sem ID de álbum", ix.semAlbumId > 0),
-				card(nf(ix.semArtistId), "sem ID de artista", ix.semArtistId > 0),
+				card(nf(ix.semAlbumId), "sem ID de álbum", ix.semAlbumId > 0, "ids"),
+				card(nf(ix.semArtistId), "sem ID de artista", ix.semArtistId > 0, "ids"),
 				card(nf(ix.processadas), "downloads processados"),
 			])),
 			(ar.top && ar.top.length)
@@ -2135,6 +2135,42 @@
 		const bt = document.getElementById("sys-refresh");
 		if (bt) bt.addEventListener("click", () => carregarResumoSistema(true));
 	}
+
+	// Botões "Corrigir" dos cards (delegação: o resumo é redesenhado a cada atualização)
+	const CORRECOES_COM_CONFIRMACAO = {
+		"albuns-orfaos": { titulo: "Remover álbuns sem faixa", msg: "Os .m3u8 de álbuns que não têm nenhuma faixa no disco serão apagados. As músicas não são afetadas.", textoOk: "Remover" },
+		"playlists-vazias": { titulo: "Remover playlists vazias", msg: "As playlists sem nenhuma faixa serão apagadas.", textoOk: "Remover" },
+		"faixas-faltando": { titulo: "Limpar faixas faltando", msg: "As linhas dos .m3u8 (álbuns e playlists) que apontam para arquivos que não existem mais serão removidas. As músicas no disco não são afetadas.", textoOk: "Limpar" },
+	};
+	document.getElementById("sys-resumo")?.addEventListener("click", async (e) => {
+		const bt = e.target.closest(".sys-fix");
+		if (!bt || bt.disabled) return;
+		const tipo = bt.dataset.fix;
+		const conf = CORRECOES_COM_CONFIRMACAO[tipo];
+		if (conf && !(await pedirConfirmacao(conf))) return;
+		const rotulo = bt.textContent;
+		bt.disabled = true;
+		bt.textContent = "Corrigindo...";
+		try {
+			let r;
+			if (tipo === "fila") {
+				if (!(await garantirSessao())) { bt.disabled = false; bt.textContent = rotulo; return; }
+				const x = await backend.filaRetomar();
+				clearTimeout(pollTimer);
+				pollQueue();
+				r = { ok: !x || x.ok !== false, msg: `Fila retomada (${(x && x.n) || 0} pendente(s)).` };
+			} else {
+				r = await backend.systemCorrigir(tipo);
+			}
+			if (r && r.ok) mostrarToast(r.msg || "Correção concluída");
+			else mostrarErro((r && r.error) || "Não foi possível corrigir.");
+		} catch (err) {
+			mostrarErro("Falha ao corrigir: " + (err && err.message ? err.message : err));
+		}
+		bt.disabled = false;
+		bt.textContent = rotulo;
+		carregarResumoSistema(true);
+	});
 
 	/* ==========================================================================
 		08. BUSCA

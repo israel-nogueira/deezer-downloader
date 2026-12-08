@@ -71,6 +71,7 @@ contextBridge.exposeInMainWorld('api', {
   faixas: (rel) => ipcRenderer.invoke('library:tracks', rel),
   faixasLote: (rels) => ipcRenderer.invoke('library:tracksBatch', rels),
   systemResumo: () => ipcRenderer.invoke('system:resumo'),
+  systemCorrigir: (tipo) => ipcRenderer.invoke('system:corrigir', tipo),
   libraryIds: () => ipcRenderer.invoke('library:ids'),
   libraryTasks: () => ipcRenderer.invoke('library:tasks'),
   libraryPath: (id) => ipcRenderer.invoke('library:path', id),

@@ -3281,8 +3281,278 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     })();
   };
 
+  // ==========================================================================
+  // CORREÇÕES DA TELA SISTEMA ("Pendências e saúde" → botão Corrigir)
+  // ==========================================================================
+
+  let corrigindo = false;
+
+  const contarRegistroAlbuns = () => {
+    const pend = readAlbuns();
+    const grupos = new Map();
+    for (const a of pend) {
+      const k = String(m3u8DoAlbum(a) || '').toLowerCase();
+      grupos.set(k, (grupos.get(k) || 0) + 1);
+    }
+    return { pendentes: pend.length, duplicados: [...grupos.values()].filter((n) => n > 1).length };
+  };
+
+  const contarSemIds = () => {
+    let semAlbum = 0;
+    let semArtista = 0;
+    for (const v of Object.values(readIndex().tracks || {})) {
+      if (!v || !v.albumId) semAlbum++;
+      if (!v || !v.artistId) semArtista++;
+    }
+    return { semAlbum, semArtista };
+  };
+
+  const capasQueFaltam = () => {
+    const base = getBasePath();
+    const covers = readCovers();
+    return Object.keys(covers).filter((k) => !fs.existsSync(path.join(base, covers[k])));
+  };
+
+  const ehFavoritas = (titulo) => {
+    const t = String(titulo).toLowerCase();
+    return t === FAVS_TITLE.toLowerCase() || t === 'mais queridas';
+  };
+
+  // Remove do .m3u8 as faixas que não existem mais no disco (e o #EXTINF delas)
+  const tirarFaixasFaltando = (abs) => {
+    let txt = '';
+    try {
+      txt = fs.readFileSync(abs, 'utf8');
+    } catch (e) {
+      return { removidas: 0, restantes: 0 };
+    }
+    const out = [];
+    let bloco = [];
+    let removidas = 0;
+    let restantes = 0;
+    for (const l of txt.split(/\r?\n/)) {
+      if (!l.trim()) continue;
+      if (l.startsWith('#')) {
+        if (l.startsWith('#EXTINF') || bloco.length) bloco.push(l);
+        else out.push(l);
+        continue;
+      }
+      if (fs.existsSync(path.resolve(path.dirname(abs), l))) {
+        out.push(...bloco, l);
+        restantes++;
+      } else {
+        out.push(...bloco.filter((x) => !x.startsWith('#EXTINF')));
+        removidas++;
+      }
+      bloco = [];
+    }
+    out.push(...bloco);
+    if (removidas) fs.writeFileSync(abs, out.join('\r\n') + '\r\n', 'utf8');
+    return { removidas, restantes };
+  };
+
+  const corrigir = async (tipo) => {
+    const base = getBasePath();
+    if (!base) return { ok: false, error: 'Escolha a pasta base primeiro.' };
+    if (corrigindo) return { ok: false, error: 'Já existe uma correção em andamento.' };
+    corrigindo = true;
+    const pausa = (ms) => new Promise((r) => setTimeout(r, ms));
+    try {
+      switch (tipo) {
+        case 'albuns-pendentes':
+        case 'albuns-duplicados': {
+          if (recuperando) return { ok: false, error: 'O organizer está recuperando downloads com falha. Tente de novo em instantes.' };
+          const antes = contarRegistroAlbuns();
+          await fecharAlbuns();
+          const depois = contarRegistroAlbuns();
+          log.log(`organizer/corrigir: álbuns pendentes ${antes.pendentes}→${depois.pendentes}, duplicados ${antes.duplicados}→${depois.duplicados}`);
+          if (tipo === 'albuns-duplicados') {
+            return {
+              ok: true,
+              msg: depois.duplicados
+                ? `${antes.duplicados - depois.duplicados} grupo(s) unificado(s); ${depois.duplicados} ainda duplicado(s).`
+                : 'Álbuns duplicados unificados.',
+            };
+          }
+          return {
+            ok: true,
+            msg: depois.pendentes
+              ? `${antes.pendentes - depois.pendentes} álbum(ns) fechado(s); ${depois.pendentes} ainda aguardando faixas (álbum incompleto ou registrado há menos de 24 h).`
+              : 'Todos os álbuns pendentes foram fechados.',
+          };
+        }
+
+        case 'albuns-orfaos': {
+          // 1º tenta refazer os .m3u8 que têm faixa no disco; o que sobrar sem faixa é apagado
+          if (!recuperando) await fecharAlbuns();
+          let apagados = 0;
+          for (const a of listarM3u8(path.join(base, 'Albuns'), '')) {
+            const abs = path.join(base, a.rel);
+            if (m3u8TemFaixaNoDisco(abs)) continue;
+            try {
+              fs.unlinkSync(abs);
+              apagados++;
+            } catch (e) {
+              log.warn(`organizer/corrigir: não consegui apagar ${a.rel}: ${e.message}`);
+            }
+          }
+          log.log(`organizer/corrigir: ${apagados} álbum(ns) sem faixa no disco apagado(s)`);
+          return { ok: true, msg: apagados ? `${apagados} álbum(ns) sem faixa no disco removido(s).` : 'Nenhum álbum sem faixa no disco.' };
+        }
+
+        case 'playlists-vazias': {
+          let apagadas = 0;
+          for (const p of listarM3u8(path.join(base, 'Playlists'), '')) {
+            if (ehFavoritas(p.title) || p.faixas) continue;
+            try {
+              fs.unlinkSync(path.join(base, p.rel));
+              apagarMeta(p.title);
+              apagadas++;
+            } catch (e) {
+              log.warn(`organizer/corrigir: não consegui apagar ${p.rel}: ${e.message}`);
+            }
+          }
+          log.log(`organizer/corrigir: ${apagadas} playlist(s) vazia(s) apagada(s)`);
+          return { ok: true, msg: apagadas ? `${apagadas} playlist(s) vazia(s) removida(s).` : 'Nenhuma playlist vazia.' };
+        }
+
+        case 'faixas-faltando': {
+          const alvos = [
+            ...listarM3u8(path.join(base, 'Albuns'), ''),
+            ...listarM3u8(path.join(base, 'Playlists'), '').filter((p) => !ehFavoritas(p.title)),
+          ];
+          let removidas = 0;
+          let arquivos = 0;
+          let ficouVazio = 0;
+          for (const m of alvos) {
+            const r = tirarFaixasFaltando(path.join(base, m.rel));
+            if (!r.removidas) continue;
+            removidas += r.removidas;
+            arquivos++;
+            if (!r.restantes) ficouVazio++;
+          }
+          log.log(`organizer/corrigir: ${removidas} linha(s) removida(s) de ${arquivos} .m3u8`);
+          if (!removidas) return { ok: true, msg: 'Nenhuma faixa faltando nos .m3u8.' };
+          return {
+            ok: true,
+            msg: `${removidas} faixa(s) removida(s) de ${arquivos} .m3u8.` + (ficouVazio ? ` ${ficouVazio} ficou(aram) sem nenhuma faixa (use Corrigir nos álbuns sem faixa / playlists vazias).` : ''),
+          };
+        }
+
+        case 'm3u8-sem-extinf': {
+          const antes = m3u8SemExtinf().length;
+          await repararM3u8();
+          const depois = m3u8SemExtinf().length;
+          return {
+            ok: true,
+            msg: depois
+              ? `${antes - depois} .m3u8 reparado(s); ${depois} não deu (sem conexão com o Deezer ou faixa sem ID no nome).`
+              : `${antes} .m3u8 reparado(s).`,
+          };
+        }
+
+        case 'capas': {
+          const faltam = capasQueFaltam();
+          const tratados = new Set();
+          for (const k of faltam) {
+            let m;
+            if ((m = /^(?:album|album@art):(\d+)$/.exec(k))) {
+              const id = m[1];
+              if (tratados.has('al' + id)) continue;
+              tratados.add('al' + id);
+              const c = readCovers();
+              const alb = c[`album:${id}`];
+              const art = c[`album@art:${id}`];
+              const okAlb = !!alb && fs.existsSync(path.join(base, alb));
+              const okArt = !!art && fs.existsSync(path.join(base, art));
+              if (okAlb && art && !okArt) {
+                fs.mkdirSync(path.dirname(path.join(base, art)), { recursive: true });
+                fs.copyFileSync(path.join(base, alb), path.join(base, art));
+              } else if (okArt && alb && !okAlb) {
+                fs.mkdirSync(path.dirname(path.join(base, alb)), { recursive: true });
+                fs.copyFileSync(path.join(base, art), path.join(base, alb));
+              } else if (!okAlb) {
+                await garantirCapaAlbum(id);
+                await pausa(120);
+              }
+            } else if ((m = /^artist:(\d+)$/.exec(k))) {
+              const partes = String(readCovers()[k] || '').replace(/\\/g, '/').split('/');
+              if (partes[0] === 'Artistas' && partes[1]) {
+                await garantirCapaArtista(m[1], partes[1]);
+                await pausa(120);
+              }
+            } else if ((m = /^playlist:(\d+)$/.exec(k))) {
+              await garantirCapaPlaylist(m[1], '');
+              await pausa(120);
+            }
+          }
+          const depois = capasQueFaltam().length;
+          log.log(`organizer/corrigir: capas faltando ${faltam.length}→${depois}`);
+          return {
+            ok: true,
+            msg: depois
+              ? `${faltam.length - depois} capa(s) recuperada(s); ${depois} ainda faltando (sem capa no Deezer ou sem conexão).`
+              : `${faltam.length} capa(s) recuperada(s).`,
+          };
+        }
+
+        case 'ids': {
+          const antes = contarSemIds();
+          await backfillAlbumIds();
+
+          // Consulta o Deezer fora da fila do índice (não trava os downloads) e grava num instante só
+          const snap = readIndex().tracks || {};
+          const achados = new Map();
+          for (const [id, v] of Object.entries(snap)) {
+            if (!v || (v.albumId && v.artistId)) continue;
+            const info = await deezerGet(`https://api.deezer.com/track/${id}`);
+            if (info && info.id) {
+              achados.set(id, {
+                albumId: info.album && info.album.id ? String(info.album.id) : '',
+                artistId: info.artist && info.artist.id ? String(info.artist.id) : '',
+              });
+            }
+            await pausa(60);
+          }
+          if (achados.size) {
+            await withIndex(() => {
+              const idx = readIndex();
+              let mudou = 0;
+              for (const [id, f] of achados) {
+                const v = idx.tracks[id];
+                if (!v) continue;
+                const o = typeof v === 'object' ? v : { rel: v };
+                const albumId = o.albumId || f.albumId;
+                const artistId = o.artistId || f.artistId;
+                if (albumId === (o.albumId || '') && artistId === (o.artistId || '')) continue;
+                idx.tracks[id] = { ...o, albumId, artistId };
+                mudou++;
+              }
+              if (mudou) writeIndex(idx);
+            });
+          }
+          const depois = contarSemIds();
+          log.log(`organizer/corrigir: sem albumId ${antes.semAlbum}→${depois.semAlbum}, sem artistId ${antes.semArtista}→${depois.semArtista}`);
+          return {
+            ok: true,
+            msg: `Sem ID de álbum: ${antes.semAlbum} → ${depois.semAlbum}. Sem ID de artista: ${antes.semArtista} → ${depois.semArtista}.`,
+          };
+        }
+
+        default:
+          return { ok: false, error: 'Correção desconhecida: ' + tipo };
+      }
+    } catch (e) {
+      log.warn(`organizer/corrigir (${tipo}): ${e && e.stack ? e.stack : e}`);
+      return { ok: false, error: e && e.message ? e.message : String(e) };
+    } finally {
+      corrigindo = false;
+    }
+  };
+
   return {
     start,
+    corrigir,
     runOnce: organizeOnce,
     organizarOrfaos,
     flush,
