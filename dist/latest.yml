@@ -1,8 +1,8 @@
 version: 1.0.0
 files:
-  - url: Deezer-Offline-Setup-1.0.0.exe
-    sha512: MS2qXfDvVGgtyOvqEWuCimZsehW6aF+5pErnDJY/cLYmJm8HHernq4s4ecQ9bneWR7jnZZwS/TJmyctFE8lUdw==
-    size: 144505430
-path: Deezer-Offline-Setup-1.0.0.exe
-sha512: MS2qXfDvVGgtyOvqEWuCimZsehW6aF+5pErnDJY/cLYmJm8HHernq4s4ecQ9bneWR7jnZZwS/TJmyctFE8lUdw==
-releaseDate: '2026-10-31T05:57:54.915Z'
+  - url: OpenSound-Windows-x64.exe
+    sha512: /qwnwmjVaXGGWpkXz2eY6guVeh9oCkngVUmzOZj2V9NKcWO+df58IF9W79CLj7Jz4v2fqb5P3VchRLDkmAsgig==
+    size: 153860355
+path: OpenSound-Windows-x64.exe
+sha512: /qwnwmjVaXGGWpkXz2eY6guVeh9oCkngVUmzOZj2V9NKcWO+df58IF9W79CLj7Jz4v2fqb5P3VchRLDkmAsgig==
+releaseDate: '2026-12-10T18:43:35.903Z'

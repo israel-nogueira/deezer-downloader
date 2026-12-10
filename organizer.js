@@ -30,7 +30,7 @@ const path = require('path');
 const { pathToFileURL } = require('url');
 
 const ORG_INTERVAL = 5000;
-const AUDIO = /\.(mp3|flac|m4a|ogg|opus)$/i;
+const AUDIO = /\.(mp3|flac|m4a|ogg|opus|webm)$/i;
 
 const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 const FAVS_FILE = 'mais-queridas.m3u8';
@@ -47,6 +47,13 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
       const ms = Date.now() - t0;
       if (ms > 300) perf.warn(`${nome} levou ${ms}ms`);
     }
+  };
+
+  // [DIAG] registra no log operações SÍNCRONAS lentas (bloqueiam o app inteiro). Remover depois de achar o gargalo.
+  const DIAG_MS = 150;
+  const diag = (nome, t0, extra) => {
+    const ms = Date.now() - t0;
+    if (ms >= DIAG_MS) log.warn(`[diag] ${nome} levou ${ms}ms${extra ? ' · ' + extra : ''}`);
   };
 
   // ==========================================================================
@@ -84,12 +91,20 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
   const writeJSON = (file, data) => {
     if (!file) return;
     const tmp = file + '.tmp';
+    const d0 = Date.now();
+    let dS = 0;
+    let dW = 0;
+    let kb = 0;
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const json = JSON.stringify(data, null, 2);
+      dS = Date.now() - d0;
+      kb = Math.round(json.length / 1024);
       fs.writeFileSync(tmp, json, 'utf8');
+      dW = Date.now() - d0 - dS;
       fs.renameSync(tmp, file);
       limparSujo(file);
+      diag(`writeJSON ${path.basename(file)}`, d0, `${kb} KB (stringify ${dS}ms, escrita ${dW}ms, rename ${Date.now() - d0 - dS - dW}ms)`);
     } catch (e) {
       try {
         if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
@@ -121,15 +136,23 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
   };
 
   const readIndex = () => {
+    const d0 = Date.now();
+    let info = '';
     try {
-      const raw = JSON.parse(fs.readFileSync(indexPath(), 'utf8'));
+      const txt = fs.readFileSync(indexPath(), 'utf8');
+      const raw = JSON.parse(txt);
       const tracks = {};
+      let n = 0;
       for (const [id, v] of Object.entries(raw.tracks || {})) {
         tracks[id] = typeof v === 'string' ? { rel: v } : v;
+        n++;
       }
+      info = `${Math.round(txt.length / 1024)} KB, ${n} faixas, ${(raw.tasks || []).length} tarefas`;
       return { tracks, tasks: raw.tasks || [] };
     } catch (e) {
       return { tracks: {}, tasks: [] };
+    } finally {
+      diag('readIndex', d0, info);
     }
   };
 
@@ -508,6 +531,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     }
 
     try {
+      log.warn(`[diag] moveToArtist: arquivo travado (EPERM/EBUSY), busy-wait de 300ms em "${path.basename(src)}"`);
       const t = Date.now() + 300;
       while (Date.now() < t) {
         /* busy-wait 300ms */
@@ -520,7 +544,9 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
 
     try {
       const tmp = dest + '.tmp';
+      const c0 = Date.now();
       fs.copyFileSync(src, tmp);
+      diag('moveToArtist copyFileSync (fallback)', c0, path.basename(src));
       let renomeou = false;
       try {
         fs.renameSync(tmp, dest);
@@ -868,6 +894,13 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     return out;
   };
 
+  const listarAudiosD = (dir) => {
+    const d0 = Date.now();
+    const r = listarAudios(dir);
+    diag('listarAudios', d0, `${path.basename(dir)}: ${r.length} arquivos`);
+    return r;
+  };
+
   // pronto = mesmo tamanho/mtime em dois ciclos seguidos e sem mexer há 8s
   const arquivoEstavel = (p) => {
     try {
@@ -936,7 +969,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
       let movidas = 0;
 
       if (playlists.length) {
-        for (const src of listarAudios(path.join(base, 'playlists'))) {
+        for (const src of listarAudiosD(path.join(base, 'playlists'))) {
           if (!arquivoEstavel(src)) continue;
           const chave = chaveNome(path.parse(src).name);
           let achada = null;
@@ -956,7 +989,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
       }
 
       if (albuns.length) {
-        for (const src of listarAudios(path.join(base, 'albums'))) {
+        for (const src of listarAudiosD(path.join(base, 'albums'))) {
           if (!arquivoEstavel(src)) continue;
           const m = /^(\d+)\s*-\s*(.*)$/.exec(path.parse(src).name);
           if (!m) continue;
@@ -1631,11 +1664,17 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
   };
 
   const readAlbuns = () => {
+    const d0 = Date.now();
+    let info = '';
     try {
-      const a = JSON.parse(fs.readFileSync(albunsPath(), 'utf8'));
+      const txt = fs.readFileSync(albunsPath(), 'utf8');
+      const a = JSON.parse(txt);
+      info = `${Math.round(txt.length / 1024)} KB`;
       return Array.isArray(a) ? a : [];
     } catch (e) {
       return [];
+    } finally {
+      diag('readAlbuns', d0, info);
     }
   };
 
@@ -1956,15 +1995,23 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
   // LEITURA DA BIBLIOTECA
   // ==========================================================================
 
-  const lerM3u8 = (file) => {
-    let linhas = [];
-    try {
-      linhas = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter((l) => l.trim() !== '');
-    } catch (e) {
-      return [];
+  // Cache de .m3u8 validado por mtime+size (auto-invalida quando o arquivo muda)
+  const m3u8Cache = new Map();
+  const ceder = () => new Promise((r) => setImmediate(r));
+
+  const parseM3u8Texto = (txt) => {
+    const brutas = txt.split(/\r?\n/);
+
+    // albumId: #ALBUM:<id> antes da primeira linha de faixa
+    let albumId = '';
+    for (const l of brutas) {
+      const m = /^#ALBUM:(\d+)\s*$/.exec(l.trim());
+      if (m) { albumId = m[1]; break; }
+      if (l.trim() !== '' && !l.startsWith('#')) break;
     }
 
-    const out = [];
+    const linhas = brutas.filter((l) => l.trim() !== '');
+    const faixas = [];
     let meta = null;
     for (const l of linhas) {
       if (l.startsWith('#EXTINF:')) {
@@ -1975,30 +2022,60 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
         continue;
       }
       if (l.startsWith('#')) continue;
-      out.push({
-        n: out.length + 1,
+      faixas.push({
+        n: faixas.length + 1,
         nome: meta && meta.nome ? meta.nome : nomeDoArquivo(l),
         dur: meta ? meta.dur : -1,
         rel: l
       });
       meta = null;
     }
-    return out;
+    return { faixas, albumId };
   };
 
-  const albumIdDoM3u8 = (file) => {
+  const M3U8_VAZIO = { faixas: [], albumId: '' };
+
+  const infoM3u8 = (file) => {
+    let st;
     try {
-      const linhas = fs.readFileSync(file, 'utf8').split(/\r?\n/);
-      for (const l of linhas) {
-        const m = /^#ALBUM:(\d+)\s*$/.exec(l.trim());
-        if (m) return m[1];
-        if (l.trim() !== '' && !l.startsWith('#')) break;
-      }
+      st = fs.statSync(file);
     } catch (e) {
-      /* ignora */
+      m3u8Cache.delete(file);
+      return M3U8_VAZIO;
     }
-    return '';
+    const c = m3u8Cache.get(file);
+    if (c && c.mt === st.mtimeMs && c.sz === st.size) return c;
+    try {
+      const info = { mt: st.mtimeMs, sz: st.size, ...parseM3u8Texto(fs.readFileSync(file, 'utf8')) };
+      m3u8Cache.set(file, info);
+      return info;
+    } catch (e) {
+      return M3U8_VAZIO;
+    }
   };
+
+  const infoM3u8Async = async (file) => {
+    let st;
+    try {
+      st = await fs.promises.stat(file);
+    } catch (e) {
+      m3u8Cache.delete(file);
+      return M3U8_VAZIO;
+    }
+    const c = m3u8Cache.get(file);
+    if (c && c.mt === st.mtimeMs && c.sz === st.size) return c;
+    try {
+      const info = { mt: st.mtimeMs, sz: st.size, ...parseM3u8Texto(await fs.promises.readFile(file, 'utf8')) };
+      m3u8Cache.set(file, info);
+      return info;
+    } catch (e) {
+      return M3U8_VAZIO;
+    }
+  };
+
+  const lerM3u8 = (file) => infoM3u8(file).faixas.map((f) => ({ ...f }));
+
+  const albumIdDoM3u8 = (file) => infoM3u8(file).albumId;
 
   const listarM3u8 = (dir, artista) => {
     const out = [];
@@ -2026,6 +2103,43 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     return out;
   };
 
+  const listarM3u8Async = async (dir, artista) => {
+    const out = [];
+    let itens = [];
+    try {
+      itens = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch (e) {
+      return out;
+    }
+    const arquivos = [];
+    for (const it of itens) {
+      const full = path.join(dir, it.name);
+      if (it.isDirectory()) {
+        out.push(...(await listarM3u8Async(full, it.name || artista)));
+        continue;
+      }
+      if (!/\.m3u8$/i.test(it.name)) continue;
+      arquivos.push({ it, full });
+    }
+    for (let i = 0; i < arquivos.length; i += 16) {
+      const res = await Promise.all(
+        arquivos.slice(i, i + 16).map(async ({ it, full }) => {
+          const info = await infoM3u8Async(full);
+          return {
+            title: it.name.replace(/\.m3u8$/i, ''),
+            artist: artista || '',
+            faixas: info.faixas.length,
+            rel: path.relative(getBasePath(), full),
+            albumId: info.albumId
+          };
+        })
+      );
+      out.push(...res);
+      await ceder();
+    }
+    return out;
+  };
+
   // ==========================================================================
   // IDS DE ÁLBUM / PLAYLIST / ARTISTA
   // ==========================================================================
@@ -2039,36 +2153,48 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     return a && a.id ? String(a.id) : '';
   };
 
-  const idDaPlaylist = (title) => {
-    const p = readPlaylists().find(
+  const idDaPlaylist = (title, lista) => {
+    const p = (lista || readPlaylists()).find(
       (x) => String(x.title || '').trim().toLowerCase() === String(title || '').trim().toLowerCase()
     );
     return p ? String(p.id) : '';
   };
 
-  const idDoArtista = (nome) => {
-    const covers = readCovers();
+  // Contexto reutilizável: evita reler covers.json / indice.json a cada artista
+  const ctxArtistas = () => ({ covers: readCovers(), mapaCovers: null, mapaIndice: null });
+
+  const idDoArtista = (nome, ctx) => {
+    const c = ctx || ctxArtistas();
     const nomeNorm = safeName(nome).toLowerCase();
-    for (const [k, rel] of Object.entries(covers)) {
-      if (!k.startsWith('artist:')) continue;
-      const m = /^artist:(\d+)$/.exec(k);
-      if (!m) continue;
-      const partes = String(rel).replace(/\\/g, '/').split('/');
-      if (partes.length < 2) continue;
-      if (partes[0] !== 'Artistas') continue;
-      if (partes[1].toLowerCase() !== nomeNorm) continue;
-      return m[1];
-    }
-    // sem avatar registrado: tenta o artistId guardado no índice das faixas
-    try {
-      const { tracks } = readIndex();
-      for (const v of Object.values(tracks)) {
-        if (!v || typeof v !== 'object' || !v.artistId) continue;
-        const partes = String(v.rel || '').replace(/\\/g, '/').split('/');
-        if (partes[0] === 'Artistas' && (partes[1] || '').toLowerCase() === nomeNorm) return String(v.artistId);
+
+    if (!c.mapaCovers) {
+      c.mapaCovers = new Map();
+      for (const [k, rel] of Object.entries(c.covers)) {
+        const m = /^artist:(\d+)$/.exec(k);
+        if (!m) continue;
+        const partes = String(rel).replace(/\\/g, '/').split('/');
+        if (partes.length < 2 || partes[0] !== 'Artistas') continue;
+        const chave = partes[1].toLowerCase();
+        if (!c.mapaCovers.has(chave)) c.mapaCovers.set(chave, m[1]);
       }
-    } catch (e) { /* segue */ }
-    return '';
+    }
+    if (c.mapaCovers.has(nomeNorm)) return c.mapaCovers.get(nomeNorm);
+
+    // sem avatar registrado: tenta o artistId guardado no índice das faixas
+    if (!c.mapaIndice) {
+      c.mapaIndice = new Map();
+      try {
+        const { tracks } = readIndex();
+        for (const v of Object.values(tracks)) {
+          if (!v || typeof v !== 'object' || !v.artistId) continue;
+          const partes = String(v.rel || '').replace(/\\/g, '/').split('/');
+          if (partes[0] !== 'Artistas') continue;
+          const chave = (partes[1] || '').toLowerCase();
+          if (!c.mapaIndice.has(chave)) c.mapaIndice.set(chave, String(v.artistId));
+        }
+      } catch (e) { /* segue */ }
+    }
+    return c.mapaIndice.get(nomeNorm) || '';
   };
 
   // Capa de álbum da pasta do artista, usada só para exibir enquanto não há avatar
@@ -2108,10 +2234,11 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
       if (!base) return;
       const pastas = fs.readdirSync(path.join(base, 'Artistas'), { withFileTypes: true })
         .filter((d) => d.isDirectory()).map((d) => d.name);
+      const ctxAv = ctxArtistas();
       for (const nome of pastas) {
         if (avatarTentados.has(nome) || temAvatar(nome)) continue;
         avatarTentados.add(nome);
-        let id = idDoArtista(nome);
+        let id = idDoArtista(nome, ctxAv);
         if (!id) id = await buscarIdArtista(nome);
         if (!id) { log.warn(`organizer: avatar de "${nome}": artista não encontrado no Deezer`); continue; }
         await garantirCapaArtista(id, nome);
@@ -2142,25 +2269,83 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     return false;
   };
 
-  const biblioteca = () => {
+  const m3u8TemFaixaNoDiscoAsync = async (abs) => {
+    const { faixas } = await infoM3u8Async(abs);
+    for (const f of faixas) {
+      try {
+        await fs.promises.access(path.resolve(path.dirname(abs), f.rel));
+        return true;
+      } catch (e) { /* próxima */ }
+    }
+    return false;
+  };
+
+  // Contagem de faixas por pasta de artista, validada pelo mtime da pasta
+  const artistaCache = new Map();
+  const contarFaixasArtista = async (dir) => {
+    try {
+      const st = await fs.promises.stat(dir);
+      const c = artistaCache.get(dir);
+      if (c && c.mt === st.mtimeMs) return c.faixas;
+      const faixas = (await fs.promises.readdir(dir)).filter((f) => AUDIO.test(f)).length;
+      artistaCache.set(dir, { mt: st.mtimeMs, faixas });
+      return faixas;
+    } catch (e) {
+      artistaCache.delete(dir);
+      return 0;
+    }
+  };
+
+  const capaFallbackArtistaAsync = async (nome) => {
+    const base = getBasePath();
+    if (!base) return '';
+    try {
+      const dir = path.join(base, 'Artistas', safeName(nome), '.covers');
+      const img = (await fs.promises.readdir(dir)).find((f) => /\.(jpe?g|png|webp)$/i.test(f));
+      return img ? pathToFileURL(path.join(dir, img)).href : '';
+    } catch (e) {
+      return '';
+    }
+  };
+
+  let bibliotecaVoo = null;
+
+  const bibliotecaImpl = async () => {
     const base = getBasePath();
     if (!base) return { artists: [], albums: [], playlists: [] };
+    const d0 = Date.now();
+    const ctx = ctxArtistas();
 
     const artists = [];
     try {
-      for (const it of fs.readdirSync(path.join(base, 'Artistas'), { withFileTypes: true })) {
-        if (!it.isDirectory()) continue;
-        let faixas = 0;
-        try {
-          faixas = fs.readdirSync(path.join(base, 'Artistas', it.name)).filter((f) => AUDIO.test(f)).length;
-        } catch (e) { }
-        if (faixas) artists.push({ name: it.name, faixas, artistId: idDoArtista(it.name), capa: capaFallbackArtista(it.name) });
+      const dirs = (await fs.promises.readdir(path.join(base, 'Artistas'), { withFileTypes: true }))
+        .filter((d) => d.isDirectory());
+      for (let i = 0; i < dirs.length; i += 16) {
+        const res = await Promise.all(
+          dirs.slice(i, i + 16).map(async (it) => {
+            const faixas = await contarFaixasArtista(path.join(base, 'Artistas', it.name));
+            if (!faixas) return null;
+            return {
+              name: it.name,
+              faixas,
+              artistId: idDoArtista(it.name, ctx),
+              capa: await capaFallbackArtistaAsync(it.name)
+            };
+          })
+        );
+        for (const r of res) if (r) artists.push(r);
+        await ceder();
       }
     } catch (e) { }
     artists.sort((a, b) => a.name.localeCompare(b.name, "pt-BR"));
 
-    const albunsDir = path.join(base, 'Albuns');
-    const albums = listarM3u8(albunsDir, '').filter((a) => m3u8TemFaixaNoDisco(path.join(base, a.rel)));
+    const todosAlbuns = await listarM3u8Async(path.join(base, 'Albuns'), '');
+    const albums = [];
+    for (let i = 0; i < todosAlbuns.length; i += 16) {
+      const lote = todosAlbuns.slice(i, i + 16);
+      const ok = await Promise.all(lote.map((a) => m3u8TemFaixaNoDiscoAsync(path.join(base, a.rel))));
+      lote.forEach((a, k) => { if (ok[k]) albums.push(a); });
+    }
     albums.sort((a, b) => a.title.localeCompare(b.title, "pt-BR"));
     // completo = o m3u8 já tem todas as faixas do álbum (álbum de verdade, não só faixas soltas)
     const totais = new Map(readAlbuns().map((x) => [String(x.id), (x.trackIds || []).length]));
@@ -2169,23 +2354,271 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
       a.completo = tot >= 2 && a.faixas >= tot;
     });
 
-    const playlists = listarM3u8(path.join(base, 'Playlists'), '')
+    const listaPl = readPlaylists();
+    const playlists = (await listarM3u8Async(path.join(base, 'Playlists'), ''))
       .filter((p) => String(p.title).toLowerCase() !== FAVS_TITLE.toLowerCase())
       .map((p) => ({
         title: p.title,
         faixas: p.faixas,
         rel: p.rel,
-        playlistId: idDaPlaylist(p.title)
+        playlistId: idDaPlaylist(p.title, listaPl)
       }))
       .sort((a, b) => a.title.localeCompare(b.title, "pt-BR"));
 
     repararAvatares().catch(() => { });
+    diag('biblioteca', d0, `${artists.length} artistas, ${albums.length} álbuns, ${playlists.length} playlists`);
     return { artists, albums, playlists };
+  };
+
+  // Chamadas simultâneas (renderer chama em vários pontos) compartilham a mesma execução
+  const biblioteca = () => {
+    if (!bibliotecaVoo) bibliotecaVoo = bibliotecaImpl().finally(() => { bibliotecaVoo = null; });
+    return bibliotecaVoo;
   };
 
   // ==========================================================================
   // LEITURA POR FAIXA / ARTISTA / CAPA
   // ==========================================================================
+
+  // Registra no índice uma faixa que não veio do kmille2 (ex.: salva do YouTube já casada com o id da Deezer)
+  const registrarFaixaExterna = ({ id, rel, albumId, artistId, yt }) =>
+    withIndex(() => {
+      if (!id || !rel) return false;
+      const idx = readIndex();
+      idx.tracks[String(id)] = {
+        rel,
+        albumId: albumId ? String(albumId) : '',
+        artistId: artistId ? String(artistId) : '',
+        ...(yt ? { yt: String(yt) } : {})
+      };
+      writeIndex(idx);
+      return true;
+    });
+
+  // Faixa salva do YouTube: registra no índice (id da Deezer ou id próprio >= 1e15), cria o artista
+  // (id próprio se não existir) e garante o avatar. obterAvatar() só é chamada se a pasta ainda não tem avatar.
+  const ID_PROPRIO = 1e15;
+  const ehIdProprio = (id) => Number(id) >= ID_PROPRIO;
+
+  const registrarFaixaYoutube = async ({ id, rel, albumId, artistId, artistNome, obterAvatar, thumbUrls, yt }) => {
+    if (!id || !rel || !artistNome) return { ok: false };
+    let aid = artistId ? String(artistId) : idDoArtista(artistNome) || '';
+    if (!aid) {
+      const h = require('crypto').createHash('sha1').update('artista:' + safeName(artistNome).toLowerCase()).digest('hex');
+      aid = String(2e15 + parseInt(h.slice(0, 11), 16));
+    }
+    await registrarFaixaExterna({ id, rel, albumId, artistId: aid, yt });
+
+    const base = getBasePath();
+    // capa da música = thumb do vídeo (chave track:<id>)
+    if (base && Array.isArray(thumbUrls) && thumbUrls.length) {
+      try {
+        const relT = path.join('Artistas', safeName(artistNome), '.thumbs', `${id}.jpg`);
+        fs.mkdirSync(path.join(base, 'Artistas', safeName(artistNome), '.thumbs'), { recursive: true });
+        for (const u of thumbUrls) {
+          if (await baixarImagem(u, path.join(base, relT))) { registrarCapa(`track:${id}`, relT); break; }
+        }
+      } catch (e) {
+        log.warn(`organizer: thumb da faixa ${id} (youtube): ${e.message}`);
+      }
+    }
+    if (base && !temAvatar(artistNome)) {
+      try {
+        if (!ehIdProprio(aid)) await garantirCapaArtista(aid, artistNome);
+        if (!temAvatar(artistNome) && typeof obterAvatar === 'function') {
+          const url = await obterAvatar();
+          const relAv = path.join('Artistas', safeName(artistNome), '.artist.jpg');
+          if (url && (await baixarImagem(url, path.join(base, relAv)))) registrarCapa(`artist:${aid}`, relAv);
+        }
+      } catch (e) {
+        log.warn(`organizer: avatar de "${artistNome}" (youtube): ${e.message}`);
+      }
+    }
+    return { ok: true, artistId: aid };
+  };
+
+  // ==========================================================================
+  // FAIXAS DEFEITUOSAS: referência existe, mas o arquivo está ausente ou minúsculo/corrompido
+  // ==========================================================================
+
+  const TAM_MIN_AUDIO = 8192;
+  const idDeLinha = (l) => {
+    const m = /__(\d+)\.[^.\\/]+$/.exec(String(l).trim());
+    return m ? m[1] : null;
+  };
+  const estadoArquivo = (abs) => {
+    try {
+      return fs.statSync(abs).size < TAM_MIN_AUDIO ? 'zerado' : null;
+    } catch (e) {
+      return 'ausente';
+    }
+  };
+
+  const faixasDefeituosas = async ({ histOffline = [], histInfo = {} } = {}) => {
+    const base = getBasePath();
+    if (!base) return { semBase: true, itens: [] };
+    try {
+      await varrerFaixas();
+    } catch (e) { /* segue sem o mapa */ }
+    const noDisco = (id) => {
+      const r = acharFaixaCache.get(String(id));
+      return !!r && estadoArquivo(path.join(base, r)) === null;
+    };
+
+    const idx = readIndex();
+    const mapa = new Map();
+    const marcar = (id, rel, motivo, fonte, yt) => {
+      const k = String(id);
+      const it = mapa.get(k) || { id: k, rel: '', motivo, yt: '', fontes: [] };
+      if (rel && !it.rel) it.rel = rel;
+      if (yt && !it.yt) it.yt = yt;
+      if (!it.fontes.includes(fonte)) it.fontes.push(fonte);
+      mapa.set(k, it);
+    };
+
+    let n = 0;
+    for (const [id, v] of Object.entries(idx.tracks)) {
+      const rel = relDe(v);
+      if (rel) {
+        const st = estadoArquivo(path.join(base, rel));
+        if (st && !noDisco(id)) marcar(id, rel, st, 'índice', v && v.yt);
+      }
+      if (++n % 300 === 0) await ceder();
+    }
+
+    const alvos = [...listarM3u8(path.join(base, 'Albuns'), ''), ...listarM3u8(path.join(base, 'Playlists'), '')];
+    const vistos = new Set();
+    for (const m of alvos) {
+      const full = path.join(base, m.rel);
+      for (const f of lerM3u8(full)) {
+        const id = idDeLinha(f.rel);
+        if (!id) continue;
+        const abs = path.resolve(path.dirname(full), f.rel);
+        if (vistos.has(abs.toLowerCase())) continue;
+        vistos.add(abs.toLowerCase());
+        const st = estadoArquivo(abs);
+        if (st && !noDisco(id)) marcar(id, path.relative(base, abs), st, '.m3u8', idx.tracks[id] && idx.tracks[id].yt);
+      }
+      await ceder();
+    }
+
+    for (const id of histOffline.map(String)) {
+      if (mapa.has(id) || noDisco(id)) continue;
+      const v = idx.tracks[id];
+      const rel = relDe(v);
+      if (rel && estadoArquivo(path.join(base, rel)) === null) continue;
+      marcar(id, rel, 'ausente', 'histórico', v && v.yt);
+    }
+
+    const itens = [...mapa.values()].map((it) => {
+      const partes = (it.rel || '').split(/[\\/]/);
+      const h = histInfo[it.id] || {};
+      const artista = partes[0] && partes[0].toLowerCase() === 'artistas' && partes.length >= 3 ? partes[1] : h.a || '';
+      const nome = it.rel ? nomeDoArquivo(it.rel) : h.t || it.id;
+      const origem = it.yt ? 'youtube' : ehIdProprio(it.id) ? 'nenhuma' : 'deezer';
+      return { ...it, artista, nome, origem };
+    });
+    itens.sort((a, b) => (a.artista + a.nome).localeCompare(b.artista + b.nome, 'pt-BR'));
+    return { itens };
+  };
+
+  // Remove do .m3u8 as linhas dessas faixas, só se o arquivo continuar ausente/minúsculo
+  const tirarFaixasPorId = (abs, ids) => {
+    let txt = '';
+    try {
+      txt = fs.readFileSync(abs, 'utf8');
+    } catch (e) {
+      return 0;
+    }
+    const out = [];
+    let bloco = [];
+    let removidas = 0;
+    for (const l of txt.split(/\r?\n/)) {
+      if (!l.trim()) continue;
+      if (l.startsWith('#')) {
+        if (l.startsWith('#EXTINF') || bloco.length) bloco.push(l);
+        else out.push(l);
+        continue;
+      }
+      const id = idDeLinha(l);
+      if (id && ids.has(id) && estadoArquivo(path.resolve(path.dirname(abs), l)) !== null) {
+        out.push(...bloco.filter((x) => !x.startsWith('#EXTINF')));
+        removidas++;
+      } else {
+        out.push(...bloco, l);
+      }
+      bloco = [];
+    }
+    out.push(...bloco);
+    if (removidas) fs.writeFileSync(abs, out.join('\r\n') + '\r\n', 'utf8');
+    return removidas;
+  };
+
+  // Tira o índice e as linhas dos .m3u8 (álbuns, playlists e favoritas) das faixas que continuam defeituosas
+  const removerReferenciasFaixas = async (ids) => {
+    const base = getBasePath();
+    const set = new Set((ids || []).map(String));
+    if (!base || !set.size) return { indice: 0, linhas: 0, arquivos: 0 };
+    let indice = 0;
+    await withIndex(() => {
+      const idx = readIndex();
+      for (const id of set) {
+        const v = idx.tracks[id];
+        if (!v) continue;
+        if (estadoArquivo(path.join(base, relDe(v))) === null) continue;
+        const achada = acharFaixaCache.get(id);
+        if (achada && estadoArquivo(path.join(base, achada)) === null) continue; // existe em outro lugar: não é defeito
+        delete idx.tracks[id];
+        indice++;
+      }
+      if (indice) writeIndex(idx);
+    });
+    let linhas = 0;
+    let arquivos = 0;
+    const alvos = [...listarM3u8(path.join(base, 'Albuns'), ''), ...listarM3u8(path.join(base, 'Playlists'), '')];
+    for (const m of alvos) {
+      const r = tirarFaixasPorId(path.join(base, m.rel), set);
+      if (r) {
+        linhas += r;
+        arquivos++;
+      }
+    }
+    log.log(`organizer/faixas: referências removidas: ${indice} do índice, ${linhas} linha(s) em ${arquivos} .m3u8`);
+    return { indice, linhas, arquivos };
+  };
+
+  // Faixa rebaixada com outra extensão: atualiza o índice e as linhas dos .m3u8
+  const religarFaixa = async (id, relNovo, relAntigo) => {
+    const base = getBasePath();
+    if (!base || !id || !relNovo) return false;
+    await withIndex(() => {
+      const idx = readIndex();
+      const v = idx.tracks[String(id)];
+      idx.tracks[String(id)] = { ...(v && typeof v === 'object' ? v : {}), rel: relNovo };
+      writeIndex(idx);
+    });
+    const velho = path.basename(relAntigo || '');
+    const novo = path.basename(relNovo);
+    if (!velho || velho === novo) return true;
+    const alvos = [...listarM3u8(path.join(base, 'Albuns'), ''), ...listarM3u8(path.join(base, 'Playlists'), '')];
+    for (const m of alvos) {
+      const abs = path.join(base, m.rel);
+      let txt = '';
+      try {
+        txt = fs.readFileSync(abs, 'utf8');
+      } catch (e) {
+        continue;
+      }
+      let mudou = false;
+      const linhas = txt.split(/\r?\n/).map((l) => {
+        if (l.startsWith('#') || !l.trim() || idDeLinha(l) !== String(id) || !l.endsWith(velho)) return l;
+        mudou = true;
+        return l.slice(0, l.length - velho.length) + novo;
+      });
+      if (mudou) fs.writeFileSync(abs, linhas.join('\r\n'), 'utf8');
+    }
+    return true;
+  };
 
   const idsOffline = () => {
     const base = getBasePath();
@@ -2262,6 +2695,8 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     lerM3u8s(path.join(base, 'Albuns'), 'Albuns');
     lerM3u8s(path.join(base, 'Playlists'), 'Playlists');
 
+    let coversFx = {};
+    try { coversFx = readCovers(); } catch (e) { coversFx = {}; }
     const out = [];
     for (const it of itens) {
       if (!it.isFile() || !AUDIO.test(it.name)) continue;
@@ -2280,7 +2715,12 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
         id,
         albumId: entry && entry.albumId ? entry.albumId : '',
         artistId: entry && entry.artistId ? entry.artistId : '',
-        albumTitle: info && info.albumTitle ? info.albumTitle : ''
+        albumTitle: info && info.albumTitle ? info.albumTitle : '',
+        capa: (() => {
+          const rc = id ? coversFx[`track:${id}`] : '';
+          const abs = rc ? path.join(base, rc) : '';
+          return abs && fs.existsSync(abs) ? pathToFileURL(abs).href : '';
+        })()
       });
     }
     out.sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
@@ -2950,6 +3390,55 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     try {
       fs.writeFileSync(abs, linhas.join('\r\n') + '\r\n', 'utf8');
       return { ok: true, adicionado: true };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  };
+
+  // Grava a nova ordem de "Mais queridas" (a ordem das linhas do .m3u8 é a posição)
+  const favsReordenar = (ids) => {
+    const abs = favsPath();
+    if (!abs || !fs.existsSync(abs)) return { ok: false, error: 'arquivo de favoritos não existe' };
+    let linhas = [];
+    try {
+      linhas = fs.readFileSync(abs, 'utf8').split(/\r?\n/).filter((l) => l.trim() !== '');
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+    const cab = [];
+    const blocos = [];
+    let meta = null;
+    for (const l of linhas) {
+      if (l.startsWith('#EXTINF')) {
+        meta = l;
+        continue;
+      }
+      if (l.startsWith('#')) {
+        cab.push(l);
+        continue;
+      }
+      const m = /__(\d+)\.[^.]+$/.exec(l);
+      blocos.push({ id: m ? m[1] : '', linhas: meta ? [meta, l] : [l] });
+      meta = null;
+    }
+    const porId = new Map();
+    for (const b of blocos) if (b.id && !porId.has(b.id)) porId.set(b.id, b);
+    const usados = new Set();
+    const out = [];
+    for (const id of (ids || []).map(String)) {
+      const b = porId.get(id);
+      if (b && !usados.has(b)) {
+        usados.add(b);
+        out.push(b);
+      }
+    }
+    for (const b of blocos) if (!usados.has(b)) out.push(b);
+    const topo = cab.filter((l) => l.startsWith('#EXTM3U'));
+    if (!topo.length) topo.push('#EXTM3U');
+    const resto = cab.filter((l) => !l.startsWith('#EXTM3U'));
+    try {
+      fs.writeFileSync(abs, [...topo, ...resto, ...out.flatMap((b) => b.linhas)].join('\r\n') + '\r\n', 'utf8');
+      return { ok: true };
     } catch (e) {
       return { ok: false, error: e.message };
     }
@@ -3655,6 +4144,11 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     faixas,
     faixasArtista,
     idsOffline,
+    registrarFaixaExterna,
+    registrarFaixaYoutube,
+    faixasDefeituosas,
+    removerReferenciasFaixas,
+    religarFaixa,
     tasksProcessadas: () => readIndex().tasks.map(String),
     caminhoDe,
     playlistsList,
@@ -3667,6 +4161,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     favsList,
     favsAdd,
     favsRemove,
+    favsReordenar,
     libraryCover
   };
 };

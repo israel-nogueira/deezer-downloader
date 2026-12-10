@@ -56,10 +56,10 @@ const PY_BOOT = [
   'main()'
 ].join('\n');
 
-module.exports = ({ getBasePath, userDataDir, resourcesPath, keychain, onStart, log = console }) => {
+module.exports = ({ getBasePath, userDataDir, resourcesPath, keychain, onStart, youtubeCookiesFile, log = console }) => {
   const serverDir = path.join(userDataDir, 'server');
   const iniPath = path.join(serverDir, 'deezer-downloader.ini');
-  const ytdlpCmd = path.join(serverDir, 'yt-dlp.cmd');
+  const ytdlpCmd = path.join(serverDir, process.platform === 'win32' ? 'yt-dlp.cmd' : 'yt-dlp.sh');
   const arlPath = path.join(userDataDir, 'arl.bin');
 
   let child = null;
@@ -104,14 +104,26 @@ module.exports = ({ getBasePath, userDataDir, resourcesPath, keychain, onStart, 
     }
   };
 
+  const clearArl = () => {
+    try { fs.rmSync(arlPath, { force: true }); } catch (e) { /* ok */ }
+  };
+
   // ---- runtime: Python do sistema com o pacote, senão o embutido ---------
   // DEEZER_PYTHON é só para desenvolvimento/teste (aponta para um venv).
   const candidatos = () => {
     const lista = [];
+    const ehWin = process.platform === 'win32';
     if (process.env.DEEZER_PYTHON) lista.push({ kind: 'dev', exe: process.env.DEEZER_PYTHON, pre: [] });
-    lista.push({ kind: 'system', exe: 'python', pre: [] });
-    lista.push({ kind: 'system', exe: 'py', pre: ['-3'] });
-    const embutido = path.join(resourcesPath, 'server', 'python', 'python.exe');
+    if (ehWin) {
+      lista.push({ kind: 'system', exe: 'python', pre: [] });
+      lista.push({ kind: 'system', exe: 'py', pre: ['-3'] });
+    } else {
+      lista.push({ kind: 'system', exe: 'python3', pre: [] });
+      lista.push({ kind: 'system', exe: 'python', pre: [] });
+    }
+    const embutido = ehWin
+      ? path.join(resourcesPath, 'server', 'python', 'python.exe')
+      : path.join(resourcesPath, 'server', 'python', 'bin', 'python3');
     if (fs.existsSync(embutido)) lista.push({ kind: 'embedded', exe: embutido, pre: [] });
     return lista;
   };
@@ -184,6 +196,55 @@ module.exports = ({ getBasePath, userDataDir, resourcesPath, keychain, onStart, 
     return null; // nenhuma livre
   };
 
+
+  // ---- busca no YouTube (só lista; sem tocar/baixar por enquanto) --------
+  // Usa o mesmo Python/yt-dlp do servidor, sem shell (o termo vai como argumento).
+  const buscarYoutube = async (termo, limite = 15) => {
+    const q = String(termo || '').trim();
+    if (!q) return { ok: true, data: [] };
+    const n = Math.max(1, Math.min(30, parseInt(limite, 10) || 15));
+    const rt = await resolverRuntime();
+    if (!rt) return { ok: false, error: 'yt-dlp indisponível (Python não encontrado)' };
+
+    const args = [
+      ...rt.pre, '-m', 'yt_dlp',
+      '--no-warnings', '--flat-playlist', '--skip-download', '--dump-json',
+      `ytsearch${n}:${q}`
+    ];
+    try {
+      const { stdout } = await execFileP(rt.exe, args, {
+        timeout: 25000,
+        maxBuffer: 20 * 1024 * 1024,
+        windowsHide: true,
+        encoding: 'utf8',
+        env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
+      });
+      const data = [];
+      for (const linha of String(stdout).split(/\r?\n/)) {
+        if (!linha.trim()) continue;
+        let v;
+        try { v = JSON.parse(linha); } catch (e) { continue; }
+        if (!v || !v.id) continue;
+        const thumbs = Array.isArray(v.thumbnails) ? v.thumbnails : [];
+        data.push({
+          id: String(v.id),
+          title: v.title || '',
+          artist: v.channel || v.uploader || '',
+          channel_id: v.channel_id || '',
+          duration: Number(v.duration) || 0,
+          url: v.url || `https://www.youtube.com/watch?v=${v.id}`,
+          img_url: (thumbs.length && thumbs[thumbs.length - 1].url) || `https://i.ytimg.com/vi/${v.id}/mqdefault.jpg`
+        });
+      }
+      return { ok: true, data };
+    } catch (e) {
+      if (e && e.killed) return { ok: false, error: 'timeout na busca do YouTube' };
+      const detalhe = String((e && e.stderr) || (e && e.message) || e).split(/\r?\n/).filter(Boolean).pop();
+      return { ok: false, error: detalhe || 'falha na busca do YouTube' };
+    }
+  };
+
+
   // ---- config.ini + atalho do yt-dlp (gerados a cada início) -------------
   // O configparser do Python NÃO remove aspas do valor: ele devolve o texto
   // literal depois do '='. Então NÃO colocamos aspas em volta (senão o
@@ -196,9 +257,45 @@ module.exports = ({ getBasePath, userDataDir, resourcesPath, keychain, onStart, 
     fs.mkdirSync(serverDir, { recursive: true });
 
     // o [youtubedl] precisa de um caminho existente; o wrapper usa o mesmo Python.
-    // Aqui SIM usamos aspas (é um .cmd/.bat, e o caminho pode ter espaço).
-    const pre = rt.pre.length ? ' ' + rt.pre.join(' ') : '';
-    fs.writeFileSync(ytdlpCmd, `@echo off\r\n"${rt.exe}"${pre} -m yt_dlp %*\r\n`, 'utf8');
+    // Windows: .cmd (aspas, caminho pode ter espaço). Linux: .sh executável.
+    // Cookies do YouTube (opcional): o próprio wrapper confere se o arquivo existe
+    // a cada execução, então importar/remover cookies não exige reiniciar o servidor.
+    if (process.platform === 'win32') {
+      const pre = rt.pre.length ? ' ' + rt.pre.join(' ') : '';
+      const bat = (v) => String(v).replace(/%/g, '%%');
+      const ytBase = `"${bat(rt.exe)}"${pre} -m yt_dlp`;
+      const linhas = ['@echo off'];
+      if (youtubeCookiesFile) {
+        linhas.push(
+          `if exist "${bat(youtubeCookiesFile)}" goto com_cookies`,
+          `${ytBase} %*`,
+          'exit /b %errorlevel%',
+          ':com_cookies',
+          `${ytBase} --cookies "${bat(youtubeCookiesFile)}" %*`,
+          'exit /b %errorlevel%'
+        );
+      } else {
+        linhas.push(`${ytBase} %*`);
+      }
+      fs.writeFileSync(ytdlpCmd, linhas.join('\r\n') + '\r\n', 'utf8');
+    } else {
+      const sh = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
+      const pre = rt.pre.length ? ' ' + rt.pre.map(sh).join(' ') : '';
+      const ytBase = `${sh(rt.exe)}${pre} -m yt_dlp`;
+      const linhas = ['#!/bin/sh'];
+      if (youtubeCookiesFile) {
+        linhas.push(
+          `if [ -f ${sh(youtubeCookiesFile)} ]; then`,
+          `  exec ${ytBase} --cookies ${sh(youtubeCookiesFile)} "$@"`,
+          'fi',
+          `exec ${ytBase} "$@"`
+        );
+      } else {
+        linhas.push(`exec ${ytBase} "$@"`);
+      }
+      fs.writeFileSync(ytdlpCmd, linhas.join('\n') + '\n', { encoding: 'utf8', mode: 0o755 });
+      fs.chmodSync(ytdlpCmd, 0o755);
+    }
 
     const ini = `[mpd]
 use_mpd = False
@@ -216,7 +313,7 @@ playlists = %(base)s/playlists
 youtubedl = %(base)s/youtube-dl
 
 [debug]
-command = echo sem debug no windows
+command = echo sem debug
 
 [http]
 host = 127.0.0.1
@@ -294,7 +391,9 @@ command = ${iniValue(ytdlpCmd)}
       cwd: serverDir,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true
+      windowsHide: true,
+      // Linux: novo grupo de processos, para o stop() matar python + filhos (yt-dlp/ffmpeg)
+      detached: process.platform !== 'win32'
     });
 
     let saida = '';
@@ -367,7 +466,18 @@ command = ${iniValue(ytdlpCmd)}
           setTimeout(resolve, 3000);
         });
       } else {
-        proc.kill('SIGTERM');
+        // Linux: mata o grupo inteiro (pid negativo); se não der, só o processo.
+        try {
+          process.kill(-proc.pid, 'SIGTERM');
+        } catch (e) {
+          try { proc.kill('SIGTERM'); } catch (e2) { /* já morreu */ }
+        }
+        const t = setTimeout(() => {
+          if (proc.exitCode === null) {
+            try { process.kill(-proc.pid, 'SIGKILL'); } catch (e) { /* já morreu */ }
+          }
+        }, 2500);
+        t.unref();
       }
     } catch (e) {
       /* já morreu */
@@ -402,5 +512,36 @@ command = ${iniValue(ytdlpCmd)}
     return r;
   };
 
-  return { apiBase, getArl, saveArl, status, start, stop, restart };
+  // ---- baixa só o áudio de um vídeo do YouTube para o cache (fallback do youtubei.js) ----
+  const baixarAudioYoutube = async (id, destDir) => {
+    const vid = String(id || '');
+    if (!/^[\w-]{11}$/.test(vid)) return { ok: false, error: 'id de vídeo inválido' };
+    const rt = await resolverRuntime();
+    if (!rt) return { ok: false, error: 'yt-dlp indisponível (Python não encontrado)' };
+    fs.mkdirSync(destDir, { recursive: true });
+    const args = [
+      ...rt.pre, '-m', 'yt_dlp',
+      '--no-warnings', '--no-playlist',
+      '-f', 'bestaudio[ext=m4a]/bestaudio',
+      '-o', path.join(destDir, `${vid}.%(ext)s`),
+      `https://www.youtube.com/watch?v=${vid}`
+    ];
+    try {
+      await execFileP(rt.exe, args, {
+        timeout: 180000,
+        maxBuffer: 20 * 1024 * 1024,
+        windowsHide: true,
+        encoding: 'utf8',
+        env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
+      });
+    } catch (e) {
+      const detalhe = String((e && e.stderr) || (e && e.message) || e).split(/\r?\n/).filter(Boolean).pop();
+      return { ok: false, error: detalhe || 'falha no yt-dlp' };
+    }
+    const f = fs.readdirSync(destDir).find((n) => n.startsWith(vid + '.') && !/\.(part|ytdl|temp)$/i.test(n));
+    return f ? { ok: true, data: { file: path.join(destDir, f) } } : { ok: false, error: 'arquivo de áudio não encontrado' };
+  };
+
+  return { apiBase, getArl, saveArl, clearArl, status, start, stop, restart, buscarYoutube, baixarAudioYoutube };
+
 };

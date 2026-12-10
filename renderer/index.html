@@ -609,12 +609,19 @@
 		.modo-busca {
 			display: flex;
 			align-items: center;
-			gap: 8px;
 			flex: none;
-			cursor: pointer;
-			user-select: none;
+			gap: 2px;
+			padding: 2px;
+			border-radius: 999px;
+			background: var(--panel2);
+			box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 			font-size: 12px;
 			font-weight: 600;
+		}
+
+		.modo-busca label {
+			cursor: pointer;
+			user-select: none;
 		}
 
 		.modo-busca input {
@@ -623,52 +630,32 @@
 			pointer-events: none;
 		}
 
-		.mb-lbl {
-			color: var(--mut);
-			transition: color 0.15s;
-		}
-
-		.mb-sw {
-			position: relative;
-			width: 40px;
-			height: 22px;
+		.modo-busca span {
+			display: block;
+			padding: 5px 12px;
 			border-radius: 999px;
-			background: #facc15;
-			box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
-			transition: background 0.15s;
-		}
-
-		.mb-sw::after {
-			content: "";
-			position: absolute;
-			top: 3px;
-			left: 3px;
-			width: 16px;
-			height: 16px;
-			border-radius: 50%;
-			background: #1a1500;
-			transition: transform 0.18s;
-		}
-
-		.modo-busca input:checked+.mb-sw::after {
-			transform: translateX(18px);
-		}
-
-		.modo-busca input:focus-visible+.mb-sw {
-			outline: 2px solid #fff;
-			outline-offset: 2px;
-		}
-
-		.mb-on {
-			color: #facc15;
-		}
-
-		.modo-busca input:checked~.mb-on {
 			color: var(--mut);
+			transition: color 0.15s, background 0.15s;
 		}
 
-		.modo-busca input:checked~.mb-lc {
-			color: #facc15;
+		.modo-busca input:checked+span {
+			background: #facc15;
+			color: #1a1500;
+		}
+
+		.modo-busca input:focus-visible+span {
+			outline: 2px solid #fff;
+			outline-offset: 1px;
+		}
+
+		.col-origem {
+			text-align: center;
+		}
+
+		.col-origem svg {
+			width: 22px;
+			height: 22px;
+			vertical-align: middle;
 		}
 
 		.view {
@@ -1181,6 +1168,58 @@
 			padding: 3px 12px;
 		}
 
+		.sys-rep {
+			padding: 3px 12px;
+		}
+
+		.rep-lista {
+			max-height: 220px;
+			overflow: auto;
+			background: var(--panel);
+			border: 1px solid var(--line);
+			border-radius: 10px;
+			padding: 4px 10px;
+			margin-top: 6px;
+		}
+
+		.rep-row {
+			display: flex;
+			align-items: center;
+			gap: 8px;
+			padding: 4px 0;
+			font-size: 13px;
+		}
+
+		.rep-row span {
+			flex: 1;
+			min-width: 0;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+
+		.rep-row small {
+			color: var(--mut);
+			font-size: 11px;
+			white-space: nowrap;
+		}
+
+		.fv-dragging {
+			opacity: 0.4;
+		}
+
+		#t-favs tr.fv-drag {
+			cursor: grab;
+		}
+
+		#t-favs tr.fv-over-top td {
+			box-shadow: inset 0 2px 0 var(--acc);
+		}
+
+		#t-favs tr.fv-over-bot td {
+			box-shadow: inset 0 -2px 0 var(--acc);
+		}
+
 		.sys-card .sys-fix:disabled {
 			opacity: 0.5;
 			cursor: default;
@@ -1211,6 +1250,34 @@
 			text-align: right;
 			word-break: break-all;
 		}
+
+		/* ===== Cards de conta (Sistema) ===== */
+		.acc-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+		.acc-btns { display: flex; gap: 8px; }
+		.acc-btns [hidden] { display: none; }
+		.acc-pill { font-size: 12px; font-weight: 700; padding: 5px 12px; border-radius: 999px; background: var(--panel2); color: var(--mut); }
+		.acc-pill[data-st="ok"] { background: rgba(30,215,96,.15); color: var(--spotify); }
+		.acc-pill[data-st="expired"] { background: rgba(255,77,109,.15); color: #ff4d6d; }
+		.acc-pill[data-st="unknown"] { background: rgba(255,190,60,.15); color: #e8a71c; }
+		.acc-msg { min-height: 16px; margin-top: 8px; font-size: 12px; color: var(--mut); }
+		.acc-msg.err { color: #ff4d6d; }
+		.acc-msg.ok { color: var(--spotify); }
+		.acc-hint { margin: 12px 0 0; font-size: 12px; line-height: 1.55; color: var(--mut); }
+		.acc-hint a { color: var(--txt, inherit); text-decoration: underline; }
+		.acc-hint code { background: var(--panel2); padding: 2px 6px; border-radius: 6px; user-select: all; }
+		.acc-copy { height: 24px; padding: 0 10px; font-size: 11px; margin-left: 4px; }
+		.acc-guia { margin-top: 14px; padding: 10px 14px; border-radius: 10px; background: var(--panel2); font-size: 12.5px; line-height: 1.6; color: var(--mut); }
+		.acc-guia summary { cursor: pointer; font-weight: 700; color: var(--txt, inherit); }
+		.acc-guia ol { margin: 10px 0 2px; padding-left: 20px; }
+		.acc-guia li { margin-bottom: 8px; }
+		.acc-guia a { color: var(--txt, inherit); text-decoration: underline; }
+		.acc-guia code { background: var(--panel); padding: 2px 6px; border-radius: 6px; user-select: all; }
+		.acc-guia.acc-avanc { background: transparent; padding: 0; }
+		.acc-guia.acc-avanc .field { margin-top: 10px; }
+		.acc-opt { font-weight: 400; text-transform: none; letter-spacing: 0; opacity: .8; }
+		.acc-card.acc-flash { animation: accflash 1.6s ease; }
+		@keyframes accflash { 0%,60% { box-shadow: 0 0 0 2px var(--spotify); } 100% { box-shadow: 0 0 0 0 transparent; } }
+		.tag.y { background: #ff0033; color: #fff; }
 
 		.set-card {
 			background: var(--panel);
@@ -1657,6 +1724,87 @@
 
 		.inp-nome::placeholder {
 			color: #5c5c66;
+		}
+
+		/* ---- Modal: salvar do YouTube (autocomplete de artista) ---- */
+		.ytdl-lbl {
+			display: block;
+			margin: 12px 0 6px;
+			font-size: 12px;
+			color: var(--mut);
+		}
+
+		.ytdl-ac {
+			position: relative;
+		}
+
+		.ytdl-ac .inp-nome {
+			padding-left: 52px;
+		}
+
+		.ytdl-av {
+			flex: none;
+			width: 28px;
+			height: 28px;
+			border-radius: 50%;
+			background: var(--panel2) center / cover no-repeat;
+			display: flex;
+			align-items: center;
+			justify-content: center;
+			font-size: 12px;
+			font-weight: 700;
+			color: var(--mut);
+		}
+
+		.ytdl-ac > .ytdl-av {
+			position: absolute;
+			left: 12px;
+			top: 6px;
+			pointer-events: none;
+		}
+
+		.ytdl-lista {
+			display: none;
+			position: absolute;
+			left: 0;
+			right: 0;
+			top: 44px;
+			z-index: 5;
+			max-height: 280px;
+			overflow-y: auto;
+			background: var(--panel2);
+			border: 1px solid var(--line);
+			border-radius: var(--r);
+			box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+		}
+
+		.ytdl-lista.on {
+			display: block;
+		}
+
+		.ytdl-it {
+			display: flex;
+			align-items: center;
+			gap: 10px;
+			padding: 8px 12px;
+			cursor: pointer;
+		}
+
+		.ytdl-it:hover,
+		.ytdl-it.sel {
+			background: rgba(255, 255, 255, 0.07);
+		}
+
+		.ytdl-vazio {
+			padding: 10px 12px;
+			color: var(--mut);
+			font-size: 13px;
+		}
+
+		.ytdl-dica {
+			margin: 6px 0 0;
+			font-size: 12px;
+			color: var(--mut);
 		}
 
 		.msg-erro {
@@ -2638,8 +2786,7 @@
 		.mini-lista {
 			grid-area: body;
 			display: none;
-			overflow-y: auto;
-			padding: 4px;
+			overflow: hidden;
 			background: var(--panel);
 			-webkit-app-region: no-drag;
 			user-select: none;
@@ -2650,7 +2797,48 @@
 		}
 
 		body.modo-mini.mini-lista-on .mini-lista {
-			display: block;
+			display: flex;
+			flex-direction: column;
+		}
+
+		.mini-lista .ml-itens {
+			flex: 1;
+			min-height: 0;
+			overflow-y: auto;
+			padding: 4px;
+		}
+
+		/* Filtro da fila (painel grande + mini) */
+		.fq-filtro {
+			display: flex;
+			align-items: center;
+			gap: 4px;
+			margin: 6px 8px;
+			padding: 0 4px 0 10px;
+			height: 28px;
+			flex: none;
+			background: var(--panel2);
+			border: 1px solid var(--line);
+			border-radius: 999px;
+		}
+
+		.fq-filtro:focus-within {
+			border-color: var(--acc);
+		}
+
+		.fq-filtro input {
+			flex: 1;
+			min-width: 0;
+			background: none;
+			border: 0;
+			outline: 0;
+			color: var(--txt);
+			font: inherit;
+			font-size: 12px;
+		}
+
+		.fq-filtro .ibtn[hidden] {
+			display: none;
 		}
 
 		.mini-lista .ml-item {
@@ -2765,6 +2953,167 @@
 		.pg-btn.on { background: var(--acc); border-color: transparent; color: #111; font-weight: 600; }
 		.pg-btn:disabled { opacity: 0.35; cursor: default; }
 		.pg-gap { color: var(--mut); padding: 0 4px; }
+
+		/* ==========================================================================
+			INÍCIO (v-home) — histórico, gráficos e cards
+			========================================================================== */
+		.body { min-width: 0; } /* carrosséis da Início não podem alargar a grade */
+		#v-home { position: relative; min-width: 0; }
+		#v-home .hm-hero {
+			position: relative; overflow: hidden; border-radius: 18px; padding: 26px 28px;
+			margin-bottom: 18px; border: 1px solid var(--line);
+			background: linear-gradient(135deg, rgba(162,56,255,.16), rgba(245,230,66,.07) 60%, rgba(20,20,23,.4));
+			display: flex; align-items: center; justify-content: space-between; gap: 18px; flex-wrap: wrap;
+		}
+		#v-home .hm-hero::before, #v-home .hm-hero::after {
+			content: ""; position: absolute; border-radius: 50%; filter: blur(46px); opacity: .55; pointer-events: none;
+			animation: hm-float 9s ease-in-out infinite alternate;
+		}
+		#v-home .hm-hero::before { width: 220px; height: 220px; background: var(--deezer); right: -50px; top: -90px; }
+		#v-home .hm-hero::after { width: 180px; height: 180px; background: var(--acc2); left: 32%; bottom: -110px; opacity: .28; animation-delay: -4s; }
+		@keyframes hm-float { to { transform: translate(-26px, 18px) scale(1.12); } }
+		#v-home .hm-hero > * { position: relative; z-index: 1; }
+		#v-home .hm-hero h1 { font-size: 30px; font-weight: 800; letter-spacing: -.5px; margin: 0 0 4px; }
+		#v-home .hm-hero p { margin: 0; color: var(--mut); font-size: 13px; }
+		#v-home .hm-hero-act { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+		#v-home .hm-seg { display: inline-flex; background: rgba(0,0,0,.35); border: 1px solid var(--line); border-radius: 999px; padding: 3px; }
+		#v-home .hm-seg button, #v-home .hm-mini button {
+			padding: 6px 14px; border-radius: 999px; font-size: 12px; font-weight: 700; color: var(--mut); transition: .18s;
+		}
+		#v-home .hm-seg button:hover, #v-home .hm-mini button:hover { color: var(--txt); }
+		#v-home .hm-seg button.on { background: var(--acc); color: #111; box-shadow: 0 2px 10px rgba(245,230,66,.3); }
+		#v-home .hm-mini { display: inline-flex; background: var(--panel2); border: 1px solid var(--line); border-radius: 999px; padding: 2px; margin-left: auto; }
+		#v-home .hm-mini button { padding: 3px 11px; font-size: 11px; }
+		#v-home .hm-mini button.on { background: var(--txt); color: #111; }
+		#v-home .hm-play-all { background: var(--acc); color: #111; border-color: var(--acc); }
+		#v-home .hm-play-all:hover { background: var(--acc2); border-color: var(--acc2); color: #111; }
+
+		#v-home .hm-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 14px; margin-bottom: 30px; }
+		#v-home .hm-stat {
+			position: relative; overflow: hidden; background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+			padding: 16px 16px 12px; transition: .2s; animation: hm-in .5s both; animation-delay: calc(var(--i, 0) * 60ms);
+		}
+		#v-home .hm-stat:hover { transform: translateY(-3px); border-color: #3a3a44; box-shadow: 0 10px 26px rgba(0,0,0,.35); }
+		#v-home .hm-stat small { color: var(--mut); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .6px; }
+		#v-home .hm-stat .hm-big { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; margin: 6px 0 4px; }
+		#v-home .hm-stat .hm-num { font-size: 26px; font-weight: 800; letter-spacing: -.5px; }
+		#v-home .hm-delta { font-size: 11px; font-weight: 800; padding: 2px 7px; border-radius: 99px; background: rgba(255,255,255,.07); color: var(--mut); }
+		#v-home .hm-delta.up { background: rgba(30,215,96,.15); color: var(--spotify); }
+		#v-home .hm-delta.down { background: rgba(255,80,80,.15); color: #ff6b6b; }
+		#v-home .hm-spark { display: block; width: 100%; height: 34px; margin-top: 4px; }
+		#v-home .hm-spark path.l { fill: none; stroke: var(--acc); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 400; stroke-dashoffset: 400; animation: hm-draw 1.1s .2s forwards; }
+		#v-home .hm-spark path.a { fill: url(#hm-sg); opacity: .9; }
+		@keyframes hm-draw { to { stroke-dashoffset: 0; } }
+		#v-home .hm-donut-wrap { display: flex; align-items: center; gap: 12px; margin-top: 6px; }
+		#v-home .hm-donut { width: 64px; height: 64px; flex: none; transform: rotate(-90deg); }
+		#v-home .hm-donut circle { fill: none; stroke-width: 4.2; }
+		#v-home .hm-donut .bg { stroke: var(--panel2); }
+		#v-home .hm-donut .fg { stroke: var(--acc); stroke-linecap: round; transition: stroke-dasharray 1s cubic-bezier(.2,.8,.2,1); }
+		#v-home .hm-donut-wrap b { font-size: 24px; }
+		#v-home .hm-donut-wrap span { display: block; color: var(--mut); font-size: 11px; line-height: 1.4; }
+		#v-home .hm-fire { font-size: 26px; display: inline-block; animation: hm-fire 1.6s ease-in-out infinite; transform-origin: 50% 90%; }
+		@keyframes hm-fire { 50% { transform: scale(1.18) rotate(-6deg); } }
+		@keyframes hm-in { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
+
+		#v-home .hm-card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 18px 18px 14px; margin-bottom: 0; min-width: 0; }
+		#v-home .hm-card .sec-h { margin-bottom: 12px; }
+		#v-home .hm-card .sec-h h2, #v-home .sec > .sec-h h2 { font-size: 18px; }
+		#v-home .hm-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; margin-bottom: 30px; }
+		#v-home .hm-block { margin-bottom: 30px; }
+		#v-home .hm-chip {
+			display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; padding: 4px 10px; border-radius: 99px;
+			background: rgba(245,230,66,.14); color: var(--acc); cursor: pointer; animation: hm-in .25s both;
+		}
+		#v-home .hm-chip:hover { background: rgba(245,230,66,.26); }
+		#v-home .hm-arrows { margin-left: auto; display: flex; gap: 6px; }
+		#v-home .hm-arrows button {
+			width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line); font-size: 16px; line-height: 1; transition: .15s;
+		}
+		#v-home .hm-arrows button:hover { background: var(--txt); color: #111; }
+
+		#v-home .hm-car { display: flex; gap: 14px; overflow-x: auto; scroll-snap-type: x proximity; padding: 4px 2px 12px; scrollbar-width: thin; }
+		#v-home .hm-cd { flex: 0 0 150px; width: 150px; max-width: 150px; min-width: 0; scroll-snap-align: start; cursor: pointer; animation: hm-in .45s both; animation-delay: calc(var(--i, 0) * 35ms); }
+		#v-home .hm-cd .hm-cv {
+			position: relative; width: 150px; height: 150px; border-radius: 12px; background-size: cover; background-position: center;
+			box-shadow: 0 8px 20px rgba(0,0,0,.4); transition: .25s; overflow: hidden;
+		}
+		#v-home .hm-cd:hover .hm-cv { transform: translateY(-4px) scale(1.02); box-shadow: 0 14px 30px rgba(0,0,0,.55); }
+		#v-home .hm-pb {
+			position: absolute; right: 8px; bottom: 8px; width: 38px; height: 38px; border-radius: 50%; background: var(--acc); color: #111;
+			display: grid; place-items: center; font-size: 14px; padding-left: 2px; opacity: 0; transform: translateY(8px) scale(.8); transition: .2s;
+			box-shadow: 0 4px 14px rgba(0,0,0,.5);
+		}
+		#v-home .hm-cd:hover .hm-pb, #v-home .hm-cd.hm-now .hm-pb { opacity: 1; transform: none; }
+		#v-home .hm-cd b { display: block; margin-top: 9px; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+		#v-home .hm-cd small { display: block; color: var(--mut); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+		#v-home .hm-cd em { display: block; font-style: normal; color: var(--acc); font-size: 10.5px; font-weight: 700; margin-top: 2px; }
+		#v-home .hm-cd.hm-now .hm-cv { outline: 2px solid var(--acc); outline-offset: 2px; }
+		#v-home .hm-skel { background: linear-gradient(90deg, var(--panel) 25%, var(--panel2) 50%, var(--panel) 75%); background-size: 200% 100%; animation: hm-shim 1.2s infinite; border-radius: 12px; }
+		@keyframes hm-shim { to { background-position: -200% 0; } }
+
+		#v-home .hm-row {
+			display: grid; grid-template-columns: 26px 44px 1fr auto; gap: 12px; align-items: center; padding: 7px 8px; border-radius: 10px;
+			cursor: pointer; position: relative; transition: background .15s; animation: hm-in .4s both; animation-delay: calc(var(--i, 0) * 40ms);
+		}
+		#v-home .hm-row:hover { background: var(--panel2); }
+		#v-home .hm-row .hm-rk { color: var(--mut); font-weight: 800; font-size: 14px; text-align: center; }
+		#v-home .hm-row:nth-child(-n+3) .hm-rk { color: var(--acc); }
+		#v-home .hm-row .hm-th { width: 44px; height: 44px; border-radius: 8px; background-size: cover; background-position: center; position: relative; }
+		#v-home .hm-row .hm-tx { min-width: 0; }
+		#v-home .hm-row .hm-tx b { display: block; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+		#v-home .hm-row .hm-tx small { display: block; color: var(--mut); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+		#v-home .hm-bar { height: 4px; border-radius: 4px; background: var(--panel2); margin-top: 6px; overflow: hidden; }
+		#v-home .hm-bar i { display: block; height: 100%; width: 0; border-radius: 4px; background: linear-gradient(90deg, var(--acc2), var(--acc)); transition: width .9s cubic-bezier(.2,.8,.2,1); }
+		#v-home .hm-bar.pu i { background: linear-gradient(90deg, var(--deezer), #d28bff); }
+		#v-home .hm-row .hm-ct { font-size: 12px; font-weight: 800; color: var(--txt); min-width: 34px; text-align: right; }
+		#v-home .hm-row .hm-ct small { display: block; color: var(--mut); font-weight: 600; font-size: 10px; }
+		#v-home .hm-row.art .hm-th { border-radius: 50%; }
+		#v-home .hm-eq { display: none; position: absolute; inset: 0; border-radius: inherit; background: rgba(0,0,0,.55); align-items: flex-end; justify-content: center; gap: 3px; padding: 11px 0; }
+		#v-home .hm-now .hm-eq { display: flex; }
+		#v-home .hm-eq u { width: 4px; background: var(--acc); border-radius: 2px; animation: hm-eqb .9s ease-in-out infinite; }
+		#v-home .hm-eq u:nth-child(2) { animation-delay: -.3s; } #v-home .hm-eq u:nth-child(3) { animation-delay: -.6s; }
+		@keyframes hm-eqb { 0%,100% { height: 5px; } 50% { height: 20px; } }
+
+		#v-home .hm-days { display: flex; align-items: flex-end; gap: 4px; height: 170px; padding-top: 8px; }
+		#v-home .hm-day { flex: 1; min-width: 3px; height: 100%; display: flex; align-items: flex-end; cursor: pointer; position: relative; }
+		#v-home .hm-day i {
+			display: block; width: 100%; border-radius: 5px 5px 2px 2px; min-height: 3px; height: 0;
+			background: linear-gradient(180deg, var(--acc), var(--acc2)); opacity: .75; transition: height .8s cubic-bezier(.2,.8,.2,1), opacity .15s, filter .15s;
+		}
+		#v-home .hm-day.z i { background: var(--line); opacity: 1; }
+		#v-home .hm-day:hover i { opacity: 1; filter: brightness(1.15); }
+		#v-home .hm-day.sel i { opacity: 1; background: linear-gradient(180deg, #fff, var(--acc)); box-shadow: 0 0 14px rgba(245,230,66,.5); }
+		#v-home .hm-axis { display: flex; gap: 4px; margin-top: 6px; color: var(--mut); font-size: 10px; }
+		#v-home .hm-axis span { flex: 1; text-align: center; white-space: nowrap; overflow: visible; min-width: 3px; }
+
+		#v-home .hm-heat { display: grid; grid-template-columns: 34px repeat(24, 1fr); gap: 3px; align-items: center; }
+		#v-home .hm-heat .hl { color: var(--mut); font-size: 10.5px; font-weight: 700; }
+		#v-home .hm-heat .hh { color: var(--mut); font-size: 9.5px; text-align: center; }
+		#v-home .hm-heat .hc { aspect-ratio: 1.7; border-radius: 4px; background: rgba(245,230,66, var(--a, .05)); transition: transform .12s, outline-color .12s; outline: 1px solid transparent; min-height: 10px; }
+		#v-home .hm-heat .hc:hover { transform: scale(1.35); outline-color: var(--acc); z-index: 2; position: relative; }
+		#v-home .hm-insights { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+		#v-home .hm-insights span { background: var(--panel2); border-radius: 99px; padding: 5px 12px; font-size: 11.5px; color: var(--mut); }
+		#v-home .hm-insights b { color: var(--txt); }
+
+		#v-home .hm-empty { text-align: center; padding: 38px 10px; color: var(--mut); font-size: 13px; }
+		#v-home .hm-empty .em { font-size: 40px; display: block; margin-bottom: 8px; }
+		#v-home .hm-foot { display: flex; justify-content: flex-end; margin-top: -10px; }
+		#v-home .hm-foot button { color: var(--mut); }
+		#v-home .hm-foot button:hover { color: #ff6b6b; border-color: #ff6b6b; }
+
+		#v-home .hm-axis span { position: relative; height: 12px; }
+		#v-home .hm-axis span em { position: absolute; left: 50%; transform: translateX(-50%); font-style: normal; }
+		#v-home.hm-quiet * { animation: none !important; }
+		#v-home.hm-quiet .hm-bar i, #v-home.hm-quiet .hm-day i, #v-home.hm-quiet .hm-donut .fg { transition: none !important; }
+		#v-home.hm-quiet .hm-spark path.l { stroke-dashoffset: 0; }
+
+		#hm-tip {
+			position: fixed; z-index: 99999; pointer-events: none; background: #000d; backdrop-filter: blur(6px); border: 1px solid var(--line);
+			color: var(--txt); font-size: 11.5px; padding: 6px 10px; border-radius: 8px; white-space: nowrap; opacity: 0; transition: opacity .1s;
+		}
+		#hm-tip.on { opacity: 1; }
+		#hm-tip b { color: var(--acc); }
+
 	</style>
 </head>
 
@@ -2773,6 +3122,9 @@
          01. SPRITE DE ÍCONES
          ========================================================================== -->
 	<svg width="0" height="0" style="position: absolute" aria-hidden="true">
+		<symbol id="i-home" viewBox="0 0 24 24">
+			<path d="M3 11.5 12 4l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z" />
+		</symbol>
 		<symbol id="i-heart" viewBox="0 0 24 24">
 			<path
 				d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
@@ -2910,7 +3262,7 @@
          02. TITLEBAR
          ========================================================================== -->
 	<header class="titlebar">
-		<span>Deezer Player</span>
+		<span>OpenSound</span>
 		<div class="win">
 			<button id="b-mini" data-tip="Mini player">
 				<svg xmlns="http://www.w3.org/2000/svg" fill="currentColor" class="bi bi-arrows-collapse" viewBox="0 0 20 20"
@@ -2968,7 +3320,13 @@
 
 			<nav class="nav">
 
-				<a class="on" data-view="explore">
+				<a class="on" data-view="home">
+					<svg class="i">
+						<use href="#i-home" /></svg>
+					Início
+				</a>
+
+				<a data-view="explore">
 					<svg class="i"> 
 						<use href="#i-search" /></svg>
 					Explorar
@@ -3008,12 +3366,11 @@
 						<use href="#i-search" />
 					</svg>
 					<input id="q" type="search" placeholder="Artistas, faixas, álbuns, playlists..." />
-					<label class="modo-busca" title="Online = Deezer · Local = suas playlists e álbuns (.m3u8)">
-						<span class="mb-lbl mb-on">Online</span>
-						<input type="checkbox" id="q-modo" />
-						<span class="mb-sw"></span>
-						<span class="mb-lbl mb-lc">Local</span>
-					</label>
+					<div class="modo-busca" id="q-fonte" title="Fonte da busca: Local = suas playlists e álbuns (.m3u8) · Deezer · YouTube">
+						<label><input type="radio" name="q-fonte" value="local" /><span>Local</span></label>
+						<label><input type="radio" name="q-fonte" value="deezer" checked /><span>Deezer</span></label>
+						<label><input type="radio" name="q-fonte" value="youtube" /><span>YouTube</span></label>
+					</div>
 				</div>
 			</div>
 
@@ -3042,6 +3399,7 @@
 							<th data-sort="text">Álbum</th>
 							<th data-sort="text" id="th-pl" style="display:none">Playlists</th>
 							<th data-sort="text">Tipo</th>
+							<th style="width: 70px; text-align: center">Origem</th>
 							<th style="width: 170px"></th>
 						</tr>
 					</thead>
@@ -3217,7 +3575,7 @@
 					<thead>
 						<tr>
 							<th style="width: 28px"></th>
-							<th style="width: 36px" data-sort="idx">#</th>
+							<th style="width: 70px" data-sort="idx">Posição</th>
 							<th data-sort="text">Título</th>
 							<th data-sort="text">Álbum</th>
 							<th data-sort="text">Fonte</th>
@@ -3435,17 +3793,87 @@
 						</div>
 					</fieldset>
 
-					<fieldset class="set-card">
-						<div class="field">
-							<label>Conta Deezer</label>
-							<div class="inp">
+					<!-- ===== Contas das plataformas ===== -->
+					<fieldset class="set-card acc-card" id="acc-deezer">
+						<legend><span class="tag d">Deezer</span></legend>
+						<div class="acc-row">
+							<span class="acc-pill" id="acc-deezer-pill" data-st="none">Verificando…</span>
+							<div class="acc-btns">
 								<button type="button" class="btn-ghost" id="s-login">Entrar com Deezer</button>
-								<span id="s-login-msg" style="color: var(--mut); font-size: 12px"></span>
+								<button type="button" class="btn-ghost" id="acc-deezer-out" hidden>Sair</button>
 							</div>
 						</div>
+						<div id="s-login-msg" class="acc-msg"></div>
+						<p class="acc-hint">Necessária para baixar. O login abre a página oficial do Deezer; sua senha não passa pelo app.</p>
+					</fieldset>
+
+					<fieldset class="set-card acc-card" id="acc-spotify">
+						<legend><span class="tag s">Spotify</span></legend>
+						<div class="acc-row">
+							<span class="acc-pill" id="acc-spotify-pill" data-st="none">Verificando…</span>
+							<div class="acc-btns">
+								<button type="button" class="btn-ghost" id="acc-spotify-in">Entrar com Spotify</button>
+								<button type="button" class="btn-ghost" id="acc-spotify-out" hidden>Sair</button>
+							</div>
+						</div>
+						<div id="acc-spotify-msg" class="acc-msg"></div>
+
+						<details class="acc-guia" id="acc-spotify-guia" open>
+							<summary>Como obter o Client ID (leva 2 minutos)</summary>
+							<ol>
+								<li>Abra o <a href="#" data-ext="https://developer.spotify.com/dashboard">Spotify Dashboard</a> e entre com sua conta Spotify
+									<span class="acc-opt">(precisa ser Premium)</span>.</li>
+								<li>Clique em <b>Create app</b>. Nome e descrição podem ser qualquer coisa. Em <i>"Which API/SDKs"</i>, marque <b>Web API</b>.</li>
+								<li>Em <b>Redirect URIs</b>, cole este endereço e clique em <i>Add</i>:<br />
+									<code id="acc-spotify-redirect">http://127.0.0.1:8898/callback</code>
+									<button type="button" class="btn-ghost acc-copy" id="acc-spotify-copy">Copiar</button></li>
+								<li>Aceite os termos e clique em <b>Save</b>. Depois vá em <b>Settings</b>, copie o <b>Client ID</b> e cole no campo abaixo.</li>
+								<li>Em <b>User Management</b>, adicione o e-mail da conta Spotify que vai entrar
+									<span class="acc-opt">(no modo de desenvolvimento, só quem está na lista consegue)</span>.</li>
+							</ol>
+						</details>
 
 						<div class="field">
-							<label>Instalação</label>
+							<label for="s-cid">Client ID</label>
+							<div class="inp">
+								<input id="s-cid" type="text" placeholder="Cole aqui o Client ID do seu app" spellcheck="false" />
+							</div>
+						</div>
+						<div class="acc-row" style="margin-top:12px">
+							<button type="button" class="btn-ghost" id="acc-spotify-save">Salvar</button>
+						</div>
+
+						<details class="acc-guia acc-avanc">
+							<summary>Avançado</summary>
+							<div class="field">
+								<label for="s-csec">Client Secret <span class="acc-opt">(opcional — o login não usa)</span></label>
+								<div class="inp">
+									<input id="s-csec" type="password" placeholder="Deixe em branco para manter o salvo" spellcheck="false" />
+									<button type="button" class="ibtn" data-eye data-tip="Mostrar/ocultar">
+										<svg class="i"><use href="#i-eye" /></svg>
+									</button>
+								</div>
+							</div>
+						</details>
+						<p class="acc-hint">Usada para importar playlists privadas e músicas curtidas. O áudio continua vindo do Deezer.</p>
+					</fieldset>
+
+					<fieldset class="set-card acc-card" id="acc-youtube">
+						<legend><span class="tag y">YouTube</span> <span class="acc-opt">opcional</span></legend>
+						<div class="acc-row">
+							<span class="acc-pill" id="acc-youtube-pill" data-st="none">Verificando…</span>
+							<div class="acc-btns">
+								<button type="button" class="btn-ghost" id="acc-youtube-in">Entrar com Google</button>
+								<button type="button" class="btn-ghost" id="acc-youtube-out" hidden>Sair</button>
+							</div>
+						</div>
+						<div id="acc-youtube-msg" class="acc-msg"></div>
+					</fieldset>
+
+					<fieldset class="set-card">
+						<legend>Instalação</legend>
+						<div class="field">
+							<label>Componente de download</label>
 							<div class="inp">
 								<button type="button" class="btn-ghost" id="s-check">Verificar instalação</button>
 								<span id="s-check-msg" style="color: var(--mut); font-size: 12px"></span>
@@ -3455,16 +3883,12 @@
 						<div class="field" style="display:none;">
 							<label>Qualidade</label>
 							<div class="seg">
-								<label><input type="radio" name="deezer.quality" value="mp3_128" /><span>MP3
-										128</span></label>
-								<label><input type="radio" name="deezer.quality" value="mp3_320" /><span>MP3
-										320</span></label>
-								<label><input type="radio" name="deezer.quality"
-										value="flac" /><span>FLAC</span></label>
+								<label><input type="radio" name="deezer.quality" value="mp3_128" /><span>MP3 128</span></label>
+								<label><input type="radio" name="deezer.quality" value="mp3_320" /><span>MP3 320</span></label>
+								<label><input type="radio" name="deezer.quality" value="flac" /><span>FLAC</span></label>
 							</div>
 						</div>
 					</fieldset>
-
 
 					<fieldset class="set-card">
 						<legend>Gráfico do sidebar</legend>
@@ -3480,28 +3904,6 @@
 						<label class="sb-opt"><span>Barras arredondadas</span><span class="eq-sw"><input type="checkbox" id="sb-round" /><span></span></span></label>
 						<label class="sb-opt"><span>Reflexo</span><span class="eq-sw"><input type="checkbox" id="sb-reflex" /><span></span></span></label>
 						<label class="sb-opt"><span>Picos</span><span class="eq-sw"><input type="checkbox" id="sb-peaks" /><span></span></span></label>
-						</div>
-					</fieldset>
-
-					<fieldset class="set-card" style="display:none">
-						<legend><span class="tag s">Spotify</span></legend>
-						<div class="field">
-							<label for="s-cid">Client ID</label>
-							<div class="inp">
-								<input id="s-cid" name="spotify.client_id" type="text" placeholder="Client ID" />
-							</div>
-						</div>
-						<div class="field">
-							<label for="s-csec">Client Secret</label>
-							<div class="inp">
-								<input id="s-csec" name="spotify.client_secret" type="password"
-									placeholder="Client Secret" />
-								<button type="button" class="ibtn" data-eye data-tip="Mostrar/ocultar">
-									<svg class="i">
-										<use href="#i-eye" />
-									</svg>
-								</button>
-							</div>
 						</div>
 					</fieldset>
 
@@ -3536,7 +3938,75 @@
 			</section>
 
 			<!-- VIEW: Explorar -->
-			<section class="view on" id="v-explore">
+			<section class="view on" id="v-home">
+				<div class="hm-hero">
+					<div>
+						<h1 id="hm-greet">Olá 👋</h1>
+						<p id="hm-sub">Carregando seu histórico…</p>
+					</div>
+					<div class="hm-hero-act">
+						<div class="hm-seg" id="hm-seg">
+							<button type="button" data-p="7" class="on">Semana</button>
+							<button type="button" data-p="30">Mês</button>
+							<button type="button" data-p="0">Sempre</button>
+						</div>
+						<button type="button" class="btn-ghost hm-play-all" id="hm-mix">▶ Tocar as mais escutadas</button>
+						<button type="button" class="btn-ghost" id="hm-refresh" title="Atualizar">↻</button>
+					</div>
+				</div>
+
+				<div class="hm-stats" id="hm-stats"></div>
+
+				<div class="hm-block">
+					<div class="sec-h">
+						<h2>Tocadas recentemente</h2>
+						<span class="hm-chip" id="hm-dia-chip" style="display:none"></span>
+						<div class="hm-arrows">
+							<button type="button" id="hm-rc-prev" aria-label="Anterior">‹</button>
+							<button type="button" id="hm-rc-next" aria-label="Próximo">›</button>
+						</div>
+					</div>
+					<div class="hm-car" id="hm-recent"></div>
+				</div>
+
+				<div class="hm-grid2 hm-block">
+					<div class="hm-card">
+						<div class="sec-h"><h2>🔥 Mais escutadas</h2></div>
+						<div id="hm-top"></div>
+					</div>
+					<div class="hm-card">
+						<div class="sec-h"><h2>🎤 Top artistas</h2></div>
+						<div id="hm-artists"></div>
+					</div>
+				</div>
+
+				<div class="hm-card hm-block">
+					<div class="sec-h">
+						<h2>📊 Escutas por dia</h2>
+						<div class="hm-mini" id="hm-metrica">
+							<button type="button" data-m="n" class="on">Faixas</button>
+							<button type="button" data-m="m">Minutos</button>
+						</div>
+					</div>
+					<div class="hm-days" id="hm-days"></div>
+					<div class="hm-axis" id="hm-axis"></div>
+				</div>
+
+				<div class="hm-card hm-block">
+					<div class="sec-h"><h2>🕐 Quando você mais ouve</h2></div>
+					<div class="hm-heat" id="hm-heat"></div>
+					<div class="hm-insights" id="hm-insights"></div>
+				</div>
+
+				<div class="hm-block">
+					<div class="sec-h"><h2>❤️ Favoritas recentes</h2></div>
+					<div class="hm-car" id="hm-favs"></div>
+				</div>
+
+				<div class="hm-foot"><button type="button" class="btn-ghost" id="hm-limpar">Limpar histórico</button></div>
+			</section>
+
+			<section class="view" id="v-explore">
 				<div class="sec-h">
 					<h2>Explorar</h2>
 					<button type="button" class="btn-ghost" id="ex-refresh">↻ Atualizar</button>
@@ -3709,6 +4179,14 @@
 				</svg>
 			</button>
 		</div>
+		<div class="fq-filtro">
+			<input id="fp-q" type="text" placeholder="Filtrar fila..." autocomplete="off" spellcheck="false" />
+			<button class="ibtn" id="fp-q-x" data-tip="Limpar" hidden>
+				<svg class="i sm">
+					<use href="#i-x" />
+				</svg>
+			</button>
+		</div>
 		<div class="fp-body" id="fp-body"></div>
 	</div>
 
@@ -3784,7 +4262,17 @@
 		</button>
 	</div>
 
-	<div class="mini-lista" id="mini-lista"></div>
+	<div class="mini-lista" id="mini-lista">
+		<div class="fq-filtro">
+			<input id="ml-q" type="text" placeholder="Filtrar fila..." autocomplete="off" spellcheck="false" />
+			<button class="ibtn" id="ml-q-x" data-tip="Limpar" hidden>
+				<svg class="i sm">
+					<use href="#i-x" />
+				</svg>
+			</button>
+		</div>
+		<div class="ml-itens" id="ml-itens"></div>
+	</div>
 
 	<!-- ==========================================================================
          06. MODAIS
@@ -3812,6 +4300,27 @@
 				<button type="button" class="dl" id="m-docker-action"><svg class="i sm">
 						<use href="#i-download" />
 					</svg><span id="m-docker-action-label"></span></button>
+			</div>
+		</div>
+	</div>
+
+	<div class="modal" id="m-yt-dl">
+		<div class="modal-box">
+			<h2>Salvar do YouTube</h2>
+			<p>Escolha o artista e digite o nome da música.</p>
+			<div class="msg-erro" id="m-yt-dl-erro"></div>
+			<label class="ytdl-lbl" for="m-yt-dl-artista">Artista</label>
+			<div class="ytdl-ac">
+				<div class="ytdl-av" id="m-yt-dl-av"></div>
+				<input id="m-yt-dl-artista" class="inp-nome" type="text" placeholder="Digite o artista..." autocomplete="off" />
+				<div class="ytdl-lista" id="m-yt-dl-lista"></div>
+			</div>
+			<div class="ytdl-dica">Sem escolher da lista, salva com o nome digitado.</div>
+			<label class="ytdl-lbl" for="m-yt-dl-titulo">Música</label>
+			<input id="m-yt-dl-titulo" class="inp-nome" type="text" placeholder="Nome da música" autocomplete="off" />
+			<div class="modal-acts" style="margin-top: 16px">
+				<button type="button" class="btn-ghost" id="m-yt-dl-cancel">Cancelar</button>
+				<button type="button" class="dl" id="m-yt-dl-ok">Baixar</button>
 			</div>
 		</div>
 	</div>

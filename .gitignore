@@ -6,7 +6,7 @@ node_modules/
 # ---------------------------------------------------------------------------
 # Build do electron-builder  (saída do npm run pack / npm run dist)
 # ---------------------------------------------------------------------------
-dist/win-unpacked/
+dist/*
 out/
 
 # ---------------------------------------------------------------------------
@@ -71,3 +71,8 @@ arl.bin
 #
 # NÃO adicione "resources/server/python/" neste arquivo — quem clona o repo
 # precisa do motor pra rodar o app.
+
+# Python embutido do Linux (gerado por scripts/prepare-python-linux.js)
+resources/server-linux/
+/landing-page
+/dist

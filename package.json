@@ -1,82 +1,165 @@
 {
-  "name": "offtune",
-  "version": "1.0.0",
-  "description": "Painel desktop para o kmille2/deezer-downloader (Python nativo, sem Docker).",
-  "productName": "Deezer Offline",
-  "main": "main.js",
-  "bin": {
-    "offtune": "bin/offtune.js"
-  },
-  "files": [
-    "bin/",
-    "main.js",
-    "preload.js",
-    "server.js",
-    "organizer.js",
-    "logger.js",
-    "thumbnail.js",
-    "renderer/",
-    "resources/server/",
-    "README.md"
-  ],
-  "os": [
-    "win32"
-  ],
-  "author": "",
-  "license": "ISC",
-  "type": "commonjs",
-  "engines": {
-    "node": ">=22.12.0"
-  },
-  "scripts": {
-    "start": "electron .",
-    "test": "echo \"Error: no test specified\" && exit 1",
-    "pack": "electron-builder --dir",
-    "dist": "electron-builder"
-  },
-  "keywords": [],
-  "dependencies": {
-    "electron": "^45.0.0",
-    "koffi": "^2.9.0"
-  },
-  "devDependencies": {
-    "electron-builder": "^26.4.1",
-    "split.js": "^1.6.5"
-  },
-  "build": {
-    "appId": "com.local.deezerplayer",
-    "productName": "Deezer Offline",
-    "directories": {
-      "output": "dist"
-    },
-    "files": [
-      "main.js",
-      "preload.js",
-      "server.js",
-      "organizer.js",
-      "logger.js",
-      "thumbnail.js",
-      "renderer/**/*",
-      "package.json"
-    ],
-    "extraResources": [
-      {
-        "from": "resources/server",
-        "to": "server",
-        "filter": [
-          "**/*"
-        ]
-      }
-    ],
-    "win": {
-      "target": [
-        "nsis"
-      ],
-      "icon": "renderer/favicon.ico"
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true
-    }
-  }
+	"name": "opensound",
+	"version": "1.0.0",
+	"description": "OpenSound — Player de música gratuito, independente e Open Source. Sua música. Suas regras. Sua liberdade.",
+	"productName": "OpenSound",
+	"main": "main.js",
+	"author": {
+		"name": "Israel Nogueira",
+		"url": "https://www.israelnogueira.com"
+	},
+	"homepage": "https://github.com/israel-nogueira/open-sound",
+	"repository": {
+		"type": "git",
+		"url": "https://github.com/israel-nogueira/open-sound.git"
+	},
+	"bugs": {
+		"url": "https://github.com/israel-nogueira/open-sound/issues"
+	},
+	"license": "GPL-3.0-only",
+	"type": "commonjs",
+	"bin": {
+		"opensound": "bin/offtune.js"
+	},
+	"files": [
+		"bin/",
+		"main.js",
+		"preload.js",
+		"server.js",
+		"accounts.js",
+		"organizer.js",
+		"logger.js",
+		"thumbnail.js",
+		"renderer/",
+		"resources/server/",
+		"README.md",
+		"LICENSE"
+	],
+	"engines": {
+		"node": ">=22.12.0"
+	},
+	"scripts": {
+		"start": "electron .",
+		"test": "echo \"Error: no test specified\" && exit 1",
+		"prepare:linux": "node scripts/prepare-python-linux.js",
+		"pack": "electron-builder --dir",
+		"dist": "electron-builder",
+		"dist:win": "electron-builder --win --x64",
+		"dist:linux": "npm run prepare:linux && electron-builder --linux --x64",
+		"release:win": "electron-builder --win --x64 --publish always",
+		"release:linux": "npm run prepare:linux && electron-builder --linux --x64 --publish always"
+	},
+	"keywords": [
+		"opensound",
+		"music",
+		"music-player",
+		"audio-player",
+		"mp3",
+		"offline",
+		"open-source",
+		"free-software",
+		"deezer",
+		"youtube",
+		"electron",
+		"windows",
+		"linux",
+		"digital-freedom"
+	],
+	"dependencies": {
+		"koffi": "^2.9.0",
+		"youtubei.js": "^18.3.0",
+		"split.js": "^1.6.5"
+	},
+	"devDependencies": {
+		"electron": "^45.0.0",
+		"electron-builder": "^26.4.1"
+	},
+	"build": {
+		"appId": "com.israelnogueira.opensound",
+		"productName": "OpenSound",
+		"copyright": "Copyright © 2026 Israel Nogueira",
+		"artifactName": "OpenSound-${version}-${os}-${arch}.${ext}",
+		"directories": {
+			"output": "dist"
+		},
+		"files": [
+			"main.js",
+			"preload.js",
+			"server.js",
+			"accounts.js",
+			"youtube-login.js",
+			"organizer.js",
+			"logger.js",
+			"thumbnail.js",
+			"renderer/**/*",
+			"package.json",
+			"LICENSE"
+		],
+		"publish": {
+			"provider": "github",
+			"owner": "israel-nogueira",
+			"repo": "open-sound",
+			"releaseType": "release"
+		},
+		"win": {
+			"target": [
+				"nsis"
+			],
+			"icon": "renderer/favicon.ico",
+			"artifactName": "OpenSound-Windows-${arch}.${ext}",
+			"extraResources": [
+				{
+					"from": "resources/server",
+					"to": "server",
+					"filter": [
+						"**/*"
+					]
+				}
+			]
+		},
+		"nsis": {
+			"oneClick": false,
+			"allowToChangeInstallationDirectory": true,
+			"createDesktopShortcut": true,
+			"createStartMenuShortcut": true,
+			"shortcutName": "OpenSound",
+			"uninstallDisplayName": "OpenSound",
+			"deleteAppDataOnUninstall": false
+		},
+		"linux": {
+			"target": [
+				"AppImage",
+				"deb"
+			],
+			"icon": "renderer/favicon.png",
+			"category": "AudioVideo",
+			"executableName": "opensound",
+			"synopsis": "Player de música gratuito e Open Source",
+			"description": "Sua música. Suas regras. Sua liberdade. OpenSound é um player de música independente, gratuito e de código aberto.",
+			"maintainer": "Israel Nogueira",
+			"artifactName": "OpenSound-Linux-${arch}.${ext}",
+			"extraResources": [
+				{
+					"from": "resources/server-linux",
+					"to": "server",
+					"filter": [
+						"**/*"
+					]
+				}
+			]
+		},
+		"deb": {
+			"depends": [
+				"libgtk-3-0",
+				"libnotify4",
+				"libnss3",
+				"libxss1",
+				"libxtst6",
+				"xdg-utils",
+				"libatspi2.0-0",
+				"libuuid1",
+				"libsecret-1-0"
+			]
+		}
+	}
 }

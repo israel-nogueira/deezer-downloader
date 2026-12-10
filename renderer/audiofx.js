@@ -94,7 +94,7 @@
 	function paraMidia(v) {
 		const s = String(v || "");
 		if (/^file:/i.test(s)) return "dtmedia://local/?p=" + encodeURIComponent(s);
-		if (/^https:\/\/[^/]*\.dzcdn\.net\//i.test(s)) return "dtmedia://remote/?u=" + encodeURIComponent(s);
+		if (/^https:\/\/[^/]*\.(dzcdn\.net|googlevideo\.com)\//i.test(s)) return "dtmedia://remote/?u=" + encodeURIComponent(s);
 		return s;
 	}
 

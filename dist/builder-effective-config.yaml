@@ -1,26 +1,71 @@
 directories:
   output: dist
   buildResources: build
-appId: com.local.deezerplayer
-productName: Deezer Offline
+appId: com.israelnogueira.opensound
+productName: OpenSound
+copyright: Copyright © 2026 Israel Nogueira
+artifactName: OpenSound-${version}-${os}-${arch}.${ext}
 files:
   - filter:
       - main.js
       - preload.js
       - server.js
+      - accounts.js
+      - youtube-login.js
       - organizer.js
+      - logger.js
+      - thumbnail.js
       - renderer/**/*
       - package.json
-extraResources:
-  - from: resources/server
-    to: server
-    filter:
-      - '**/*'
+      - LICENSE
+publish:
+  provider: github
+  owner: israel-nogueira
+  repo: open-sound
+  releaseType: release
 win:
   target:
     - nsis
   icon: renderer/favicon.ico
+  artifactName: OpenSound-Windows-${arch}.${ext}
+  extraResources:
+    - from: resources/server
+      to: server
+      filter:
+        - '**/*'
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: OpenSound
+  uninstallDisplayName: OpenSound
+  deleteAppDataOnUninstall: false
+linux:
+  target:
+    - AppImage
+    - deb
+  icon: renderer/favicon.png
+  category: AudioVideo
+  executableName: opensound
+  synopsis: Player de música gratuito e Open Source
+  description: Sua música. Suas regras. Sua liberdade. OpenSound é um player de música independente, gratuito e de código aberto.
+  maintainer: Israel Nogueira
+  artifactName: OpenSound-Linux-${arch}.${ext}
+  extraResources:
+    - from: resources/server-linux
+      to: server
+      filter:
+        - '**/*'
+deb:
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0
 electronVersion: 45.0.0

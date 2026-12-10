@@ -4,16 +4,11 @@
 const { spawn } = require('child_process');
 const path = require('path');
 
-if (process.platform !== 'win32') {
-  console.error('offtune: por enquanto só funciona no Windows.');
-  process.exit(1);
-}
-
 let electronExe;
 try {
-  electronExe = require('electron'); // em Node, retorna o caminho do electron.exe
+  electronExe = require('electron'); // em Node, retorna o caminho do executável do electron
 } catch (e) {
-  console.error('offtune: electron não encontrado. Reinstale: npm i -g offtune');
+  console.error('opensound: electron não encontrado. Reinstale: npm i -g opensound');
   process.exit(1);
 }
 

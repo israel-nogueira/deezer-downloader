@@ -13,6 +13,11 @@ contextBridge.exposeInMainWorld('api', {
   logsLimpar: () => ipcRenderer.invoke('logs:limpar'),
   onLog: (cb) => ipcRenderer.on('log:linha', (e, l) => cb(l)),
   favoritesDatas: () => ipcRenderer.invoke('favorites:datas'),
+  // ===== Histórico de reprodução (aba Início) =====
+  histAdd: (e) => ipcRenderer.invoke('hist:add', e),
+  histSegs: (o) => ipcRenderer.invoke('hist:segs', o),
+  histGet: () => ipcRenderer.invoke('hist:get'),
+  histLimpar: () => ipcRenderer.invoke('hist:limpar'),
 
   // ===== Janela (titlebar customizada) =====
   win: (action) => ipcRenderer.send('win:control', action),
@@ -49,6 +54,10 @@ contextBridge.exposeInMainWorld('api', {
 
   // ===== Servidor local (deezer-downloader) =====
   search: (type, query) => ipcRenderer.invoke('api:search', { type, query }),
+  searchYoutube: (query) => ipcRenderer.invoke('api:searchYoutube', { query }),
+  youtubeStream: (id) => ipcRenderer.invoke('api:youtubeStream', { id }),
+  youtubeSalvar: (id, artist, title, artistId, canalId) => ipcRenderer.invoke('api:youtubeSalvar', { id, artist, title, artistId, canalId }),
+  searchArtists: (query) => ipcRenderer.invoke('api:searchArtists', { query }),
   download: (type, musicId, createZip = false) =>
     ipcRenderer.invoke('api:download', { type, musicId, createZip }),
   playlist: (url, createZip = false) =>
@@ -75,6 +84,8 @@ contextBridge.exposeInMainWorld('api', {
   faixasLote: (rels) => ipcRenderer.invoke('library:tracksBatch', rels),
   systemResumo: () => ipcRenderer.invoke('system:resumo'),
   systemCorrigir: (tipo) => ipcRenderer.invoke('system:corrigir', tipo),
+  faixasDiagnostico: () => ipcRenderer.invoke('faixas:diagnostico'),
+  faixasReparar: (remover) => ipcRenderer.invoke('faixas:reparar', { remover }),
   libraryIds: () => ipcRenderer.invoke('library:ids'),
   libraryTasks: () => ipcRenderer.invoke('library:tasks'),
   libraryPath: (id) => ipcRenderer.invoke('library:path', id),
@@ -89,6 +100,7 @@ contextBridge.exposeInMainWorld('api', {
   favoritesList: () => ipcRenderer.invoke('favorites:list'),
   favoritesAdd: (id) => ipcRenderer.invoke('favorites:add', id),
   favoritesRemove: (id) => ipcRenderer.invoke('favorites:remove', id),
+  favoritesReorder: (ids) => ipcRenderer.invoke('favorites:reorder', ids),
 
   // ===== Playlists do usuário =====
   playlistsList: () => ipcRenderer.invoke('playlists:list'),
@@ -111,6 +123,19 @@ contextBridge.exposeInMainWorld('api', {
   deezerLogin: () => ipcRenderer.invoke('deezer:login'),
   deezerSessao: (opts) => ipcRenderer.invoke('deezer:sessao', opts || {}),
   deezerRequireSession: (opts) => ipcRenderer.invoke('deezer:requireSession', opts || {}),
+  deezerLogout: () => ipcRenderer.invoke('deezer:logout'),
+
+  // ===== Contas: Spotify / YouTube =====
+  spotifyState: () => ipcRenderer.invoke('spotify:state'),
+  spotifySaveConfig: (o) => ipcRenderer.invoke('spotify:saveConfig', o),
+  spotifyLogin: () => ipcRenderer.invoke('spotify:login'),
+  spotifySessao: (opts) => ipcRenderer.invoke('spotify:sessao', opts || {}),
+  spotifyLogout: () => ipcRenderer.invoke('spotify:logout'),
+  youtubeState: () => ipcRenderer.invoke('youtube:state'),
+  youtubeLogin: () => ipcRenderer.invoke('youtube:login'),
+  youtubeImportar: () => ipcRenderer.invoke('youtube:importar'),
+  youtubeSessao: (opts) => ipcRenderer.invoke('youtube:sessao', opts || {}),
+  youtubeLogout: () => ipcRenderer.invoke('youtube:logout'),
 
   // ===== Sistema =====
   openExternal: (url) => ipcRenderer.invoke('shell:open', url),

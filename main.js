@@ -8,6 +8,8 @@ const path = require('path');
 const fs = require('fs');
 const createOrganizer = require('./organizer');
 const createServer = require('./server');
+const createAccounts = require('./accounts');
+const createYoutubeLogin = require('./youtube-login');
 const createLogger = require('./logger');
 
 app.setPath('userData', path.join(app.getPath('appData'), 'Deezer Player'));
@@ -15,6 +17,20 @@ app.setPath('userData', path.join(app.getPath('appData'), 'Deezer Player'));
 const LOG = createLogger(path.join(app.getPath('userData'), 'logs'));
 const lg = LOG.child('main');
 const dlg = LOG.child('download');
+// [DIAG] registra no log todo handler IPC que passar de 300ms (inclui espera de rede). Remover depois de achar o gargalo.
+{
+  const _handle = ipcMain.handle.bind(ipcMain);
+  ipcMain.handle = (canal, fn) =>
+    _handle(canal, async (...args) => {
+      const t0 = Date.now();
+      try {
+        return await fn(...args);
+      } finally {
+        const ms = Date.now() - t0;
+        if (ms >= 300) lg.warn(`[diag] ipc ${canal} levou ${ms}ms`);
+      }
+    });
+}
 lg.info('logs em ' + LOG.arquivo());
 // Aba Processos: repassa cada linha de log (info/warn/error) à janela, ao vivo
 LOG.ouvir((e) => {
@@ -46,7 +62,7 @@ const MEDIA_CORS = {
   'Access-Control-Allow-Headers': 'Range',
   'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges'
 };
-const MEDIA_MIME = { '.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.wav': 'audio/wav' };
+const MEDIA_MIME = { '.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.opus': 'audio/ogg', '.wav': 'audio/wav', '.webm': 'audio/webm' };
 const mediaErro = (status, msg) => new Response(msg || '', { status, headers: MEDIA_CORS });
 
 function mediaLocal(u, request) {
@@ -105,12 +121,48 @@ async function mediaRemoto(u, request) {
   return new Response(resp.body, { status: resp.status, headers: h });
 }
 
+// Cache de áudio do YouTube (userData/yt-cache): serve o arquivo já baixado com suporte a Range
+const ytCacheDir = () => path.join(app.getPath('userData'), 'yt-cache');
+const YT_MIME = { '.m4a': 'audio/mp4', '.mp4': 'audio/mp4', '.webm': 'audio/webm', '.opus': 'audio/ogg', '.ogg': 'audio/ogg', '.mp3': 'audio/mpeg' };
+
+function mediaYtCache(u, request) {
+  const { Readable } = require('stream');
+  const nome = u.searchParams.get('f') || '';
+  if (!/^[\w-]{11}\.(m4a|mp4|webm|opus|ogg|mp3)$/i.test(nome)) return mediaErro(400);
+  const abs = path.join(ytCacheDir(), nome);
+  const mime = YT_MIME[path.extname(abs).toLowerCase()];
+  let st;
+  try { st = fs.statSync(abs); } catch (e) { return mediaErro(404); }
+  if (!st.isFile() || st.size === 0) return mediaErro(404);
+  const size = st.size;
+  let start = 0;
+  let end = size - 1;
+  let status = 200;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get('range') || '');
+  if (m && (m[1] !== '' || m[2] !== '')) {
+    if (m[1] === '') {
+      start = Math.max(0, size - Number(m[2]));
+    } else {
+      start = Number(m[1]);
+      if (m[2] !== '') end = Math.min(Number(m[2]), size - 1);
+    }
+    if (start > end || start >= size) return new Response('', { status: 416, headers: { ...MEDIA_CORS, 'Content-Range': `bytes */${size}` } });
+    status = 206;
+  }
+  const stream = fs.createReadStream(abs, { start, end });
+  if (request.signal) request.signal.addEventListener('abort', () => stream.destroy(), { once: true });
+  const headers = { ...MEDIA_CORS, 'Content-Type': mime, 'Accept-Ranges': 'bytes', 'Content-Length': String(end - start + 1) };
+  if (status === 206) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+  return new Response(Readable.toWeb(stream), { status, headers });
+}
+
 async function tratarDtmedia(request) {
   try {
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: MEDIA_CORS });
     const u = new URL(request.url);
     if (u.hostname === 'local') return mediaLocal(u, request);
     if (u.hostname === 'remote') return await mediaRemoto(u, request);
+    if (u.hostname === 'ytcache') return mediaYtCache(u, request);
     return mediaErro(404);
   } catch (e) {
     lg.warn('dtmedia: ' + (e && e.message ? e.message : e));
@@ -130,7 +182,7 @@ const DEEZER_API = 'https://api.deezer.com';
 const API_TIMEOUT = 15000;
 const MAX_TRACKS = 5000;
 
-app.on('before-quit', () => { encerrando = true; LOG.fechar(); });
+app.on('before-quit', () => { encerrando = true; try { histSalvar(true); } catch (e) { } LOG.fechar(); });
 
 let janelaPrincipal = null;
 let tray = null;
@@ -154,7 +206,7 @@ function createSplash() {
   splashStartAt = Date.now();
   splashWin = new BrowserWindow({
     width: 360,
-    height: 280,
+    height: 480,
     frame: false,
     resizable: false,
     movable: true,
@@ -312,7 +364,7 @@ function criarTray() {
     .createFromPath(path.join(__dirname, 'renderer', 'favicon.png'))
     .resize({ width: 16, height: 16 });
   tray = new Tray(icone);
-  tray.setToolTip('Deezer Player');
+  tray.setToolTip('OpenSound');
   tray.setContextMenu(
     Menu.buildFromTemplate([
       {
@@ -726,6 +778,353 @@ ipcMain.handle('api:search', (event, { type, query }) =>
   apiCall('/search', { type, query })
 );
 
+ipcMain.handle('api:searchYoutube', async (event, { query }) => {
+  try {
+    if (!servidor || typeof servidor.buscarYoutube !== 'function') {
+      return { ok: false, error: 'servidor não inicializado' };
+    }
+    return await servidor.buscarYoutube(query, 15);
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+// ---- YouTube (youtubei.js): resolve a URL do áudio de um vídeo para tocar no player do app ----
+let ytInnertube = null;
+const ytEmAndamento = new Map(); // id -> Promise (evita baixar duas vezes)
+
+function ytCliente() {
+  if (!ytInnertube) {
+    // youtubei.js é só ESM: import() dinâmico funciona no CommonJS
+    ytInnertube = import('youtubei.js')
+      .then(({ Innertube, Log }) => {
+        try { Log.setLevel(Log.Level.NONE); } catch (e) { } // silencia os avisos de parser da lib
+        return Innertube.create();
+      })
+      .catch((e) => { ytInnertube = null; throw e; });
+  }
+  return ytInnertube;
+}
+
+// pré-aquece o youtubei.js (carregar o player leva segundos) para o primeiro play ser rápido
+app.whenReady().then(() => setTimeout(() => { ytCliente().catch(() => { }); }, 6000));
+
+// Baixa o áudio para o cache: 1º youtubei.js (clientes em ordem), 2º yt-dlp como reserva
+async function ytBaixarComLib(vid, client) {
+  const yt = await ytCliente();
+  const info = await yt.getBasicInfo(vid, { client });
+  const fmt = info.chooseFormat({ type: 'audio', quality: 'best', format: 'any' });
+  const ext = /webm/i.test(fmt.mime_type || '') ? '.webm' : '.m4a';
+  const stream = await info.download({ type: 'audio', quality: 'best', format: 'any' });
+  fs.mkdirSync(ytCacheDir(), { recursive: true });
+  const final = path.join(ytCacheDir(), vid + ext);
+  const tmp = final + '.part';
+  const ws = fs.createWriteStream(tmp);
+  try {
+    for await (const chunk of stream) {
+      if (!ws.write(chunk)) await new Promise((r) => ws.once('drain', r));
+    }
+    await new Promise((res, rej) => { ws.once('error', rej); ws.end(res); });
+  } catch (e) {
+    try { ws.destroy(); fs.unlinkSync(tmp); } catch (x) { }
+    throw e;
+  }
+  if (fs.statSync(tmp).size === 0) { fs.unlinkSync(tmp); throw new Error('arquivo vazio'); }
+  fs.renameSync(tmp, final);
+  lg.info(`youtube cache ${vid}: cliente=${client} itag=${fmt.itag} tipo=${fmt.mime_type}`);
+  return final;
+}
+
+function ytArquivoEmCache(vid) {
+  try {
+    const f = fs.readdirSync(ytCacheDir()).find((n) => n.startsWith(vid + '.') && !n.endsWith('.part'));
+    return f ? path.join(ytCacheDir(), f) : null;
+  } catch (e) { return null; }
+}
+
+function ytLimparCacheAntigo() {
+  try {
+    const limite = Date.now() - 24 * 60 * 60 * 1000;
+    for (const n of fs.readdirSync(ytCacheDir())) {
+      const p = path.join(ytCacheDir(), n);
+      try { if (fs.statSync(p).mtimeMs < limite) fs.unlinkSync(p); } catch (e) { }
+    }
+  } catch (e) { }
+}
+
+async function ytGarantirAudio(vid) {
+  const ja = ytArquivoEmCache(vid);
+  if (ja) return ja;
+  let ultimo = 'nenhum formato de áudio disponível';
+  for (const client of ['IOS', 'ANDROID', 'TV']) {
+    try { return await ytBaixarComLib(vid, client); } catch (e) {
+      ultimo = `cliente ${client}: ${e && e.message ? e.message : e}`;
+      lg.warn('youtube: ' + ultimo);
+    }
+  }
+  if (servidor && typeof servidor.baixarAudioYoutube === 'function') {
+    const r = await servidor.baixarAudioYoutube(vid, ytCacheDir());
+    if (r && r.ok) { lg.info(`youtube cache ${vid}: yt-dlp`); return r.data.file; }
+    ultimo += ' | yt-dlp: ' + ((r && r.error) || 'falhou');
+  }
+  throw new Error(ultimo);
+}
+
+ipcMain.handle('api:youtubeStream', async (event, { id }) => {
+  const vid = String(id || '');
+  if (!/^[\w-]{11}$/.test(vid)) return { ok: false, error: 'id de vídeo inválido' };
+  try {
+    ytLimparCacheAntigo();
+    if (!ytEmAndamento.has(vid)) {
+      ytEmAndamento.set(vid, ytGarantirAudio(vid).finally(() => ytEmAndamento.delete(vid)));
+    }
+    const arq = await ytEmAndamento.get(vid);
+    return { ok: true, data: { url: 'dtmedia://ytcache/?f=' + encodeURIComponent(path.basename(arq)) } };
+  } catch (e) {
+    lg.warn('youtube: sem áudio para ' + vid + ' (' + (e && e.message ? e.message : e) + ')');
+    return { ok: false, error: e && e.message ? e.message : String(e) };
+  }
+});
+
+// Nome seguro p/ pasta/arquivo no Windows (mesma regra do organizer)
+function ytNomeSeguro(s) {
+  let n = String(s || '')
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/g, '')
+    .slice(0, 120);
+  if (n && /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(n)) n = '_' + n;
+  return n;
+}
+
+// Casa (artista + título) com uma faixa da Deezer, para a música salva aparecer como offline
+const ytNormTxt = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+async function ytCasarDeezer(artista, titulo, artistId) {
+  const nt = ytNormTxt(titulo);
+  const na = ytNormTxt(artista);
+  if (!nt) return null;
+  const buscas = [
+    `https://api.deezer.com/search/track?limit=15&q=${encodeURIComponent(`artist:"${artista}" track:"${titulo}"`)}`,
+    `https://api.deezer.com/search/track?limit=15&q=${encodeURIComponent(`${artista} ${titulo}`)}`
+  ];
+  for (const url of buscas) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+      if (!res.ok) continue;
+      const json = await res.json();
+      const lista = (json && json.data) || [];
+      const doArtista = lista.filter((t) => t.artist && ((artistId && String(t.artist.id) === String(artistId)) || ytNormTxt(t.artist.name) === na));
+      const exata = doArtista.find((t) => ytNormTxt(t.title) === nt || ytNormTxt(t.title_short) === nt);
+      const parcial = doArtista.find((t) => ytNormTxt(t.title).startsWith(nt + ' '));
+      const achada = exata || parcial;
+      if (achada) return achada;
+    } catch (e) { /* tenta a próxima busca */ }
+  }
+  return null;
+}
+
+// Id próprio (>= 1e15, nunca colide com a Deezer) p/ faixas que só existem no YouTube
+const ytIdProprio = (vid) => String(1e15 + parseInt(require('crypto').createHash('sha1').update('yt:' + vid).digest('hex').slice(0, 11), 16));
+
+// Avatar do canal (youtubei.js); se não vier, usa a thumb do vídeo
+async function ytAvatarCanal(canalId, vid) {
+  try {
+    if (canalId) {
+      const yt = await ytCliente();
+      const ch = await Promise.race([
+        yt.getChannel(canalId),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 10000))
+      ]);
+      const pick = (a) => (Array.isArray(a) && a.length ? a[a.length - 1].url : '');
+      let url = pick(ch && ch.metadata && ch.metadata.avatar)
+        || (ch && ch.header && ch.header.author && ch.header.author.best_thumbnail && ch.header.author.best_thumbnail.url)
+        || '';
+      if (url) {
+        if (url.startsWith('//')) url = 'https:' + url;
+        return url.replace(/=s\d+/, '=s400');
+      }
+    }
+  } catch (e) {
+    lg.warn('youtube avatar do canal: ' + (e && e.message ? e.message : e));
+  }
+  return vid ? `https://i.ytimg.com/vi/${vid}/hqdefault.jpg` : '';
+}
+
+// Salva o áudio do YouTube na biblioteca: <base>\Artistas\<artista>\<título>.<ext>
+ipcMain.handle('api:youtubeSalvar', async (event, { id, artist, title, artistId, canalId }) => {
+  const vid = String(id || '');
+  if (!/^[\w-]{11}$/.test(vid)) return { ok: false, error: 'id de vídeo inválido' };
+  const base = getBasePath();
+  if (!base) return { ok: false, error: 'nenhuma pasta de downloads escolhida' };
+  const artista = ytNomeSeguro(artist);
+  const titulo = ytNomeSeguro(title);
+  if (!artista || !titulo) return { ok: false, error: 'artista e título são obrigatórios' };
+  try {
+    ytLimparCacheAntigo();
+    if (!ytEmAndamento.has(vid)) {
+      ytEmAndamento.set(vid, ytGarantirAudio(vid).finally(() => ytEmAndamento.delete(vid)));
+    }
+    const origem = await ytEmAndamento.get(vid);
+    const ext = path.extname(origem).toLowerCase();
+    const pasta = path.join(base, 'Artistas', artista);
+    fs.mkdirSync(pasta, { recursive: true });
+    const faixa = await ytCasarDeezer(artist, title, artistId);
+    const trackId = faixa ? String(faixa.id) : ytIdProprio(vid);
+    const destino = path.join(pasta, `${titulo}__${trackId}${ext}`);
+    if (fs.existsSync(destino)) return { ok: false, error: `já existe: ${artista}\\${titulo}__${trackId}${ext}` };
+    await fs.promises.copyFile(origem, destino, fs.constants.COPYFILE_EXCL);
+    const rel = path.relative(base, destino);
+    if (organizerRef && typeof organizerRef.registrarFaixaYoutube === 'function') {
+      await organizerRef.registrarFaixaYoutube({
+        id: trackId,
+        rel,
+        albumId: faixa && faixa.album ? faixa.album.id : '',
+        artistId: (faixa && faixa.artist && faixa.artist.id) || artistId || '',
+        artistNome: artista,
+        yt: vid,
+        obterAvatar: () => ytAvatarCanal(canalId, vid),
+        thumbUrls: [`https://i.ytimg.com/vi/${vid}/maxresdefault.jpg`, `https://i.ytimg.com/vi/${vid}/mqdefault.jpg`]
+      });
+    }
+    lg.info(`youtube salvo: ${vid} -> ${rel}${faixa ? ' (deezer ' + faixa.id + ')' : ' (id próprio ' + trackId + ')'}`);
+    return { ok: true, data: { rel, vinculado: !!faixa } };
+  } catch (e) {
+    lg.warn('youtube salvar: ' + (e && e.message ? e.message : e));
+    return { ok: false, error: e && e.message ? e.message : String(e) };
+  }
+});
+
+// ===== Faixas defeituosas (referência existe, arquivo ausente/minúsculo) =====
+let faixasReparando = false;
+
+function faixasHistOffline() {
+  const h = histCarregar();
+  const ids = [...new Set(h.plays.filter((p) => p.o).map((p) => String(p.id)))];
+  const info = {};
+  for (const id of ids) if (h.tracks[id]) info[id] = { t: h.tracks[id].t, a: h.tracks[id].a };
+  return { ids, info };
+}
+
+function histRemoverIds(ids) {
+  const s = new Set(ids.map(String));
+  const h = histCarregar();
+  for (const id of s) delete h.tracks[id];
+  h.plays = h.plays.filter((p) => !s.has(String(p.id)));
+  histSalvar(true);
+}
+
+async function faixasDiagnosticar() {
+  if (!organizerRef) return { ok: false, error: 'organizer indisponível' };
+  const ho = faixasHistOffline();
+  const r = await organizerRef.faixasDefeituosas({ histOffline: ho.ids, histInfo: ho.info });
+  if (r.semBase) return { ok: false, error: 'Escolha a pasta base primeiro.' };
+  const rede = (await deezerPublic('/infos')).ok;
+  return { ok: true, rede, itens: r.itens };
+}
+
+// 'ok' (existe), 'retirada' (a Deezer respondeu que não existe mais) ou 'rede' (sem resposta confiável)
+async function deezerStatusFaixa(id) {
+  try {
+    const res = await fetch(`${DEEZER_API}/track/${id}`, { signal: AbortSignal.timeout(10000) });
+    if (!res.ok) return 'rede';
+    const j = await res.json();
+    if (j && j.error) {
+      return Number(j.error.code) === 800 || String(j.error.type || '') === 'DataException' ? 'retirada' : 'rede';
+    }
+    return j && j.id ? 'ok' : 'rede';
+  } catch (e) {
+    return 'rede';
+  }
+}
+
+async function ytRebaixar(it) {
+  const base = getBasePath();
+  if (!base || !it.rel || !it.yt) throw new Error('sem caminho ou id do vídeo');
+  if (!ytEmAndamento.has(it.yt)) {
+    ytEmAndamento.set(it.yt, ytGarantirAudio(it.yt).finally(() => ytEmAndamento.delete(it.yt)));
+  }
+  const origem = await ytEmAndamento.get(it.yt);
+  const ext = path.extname(origem).toLowerCase();
+  const extAntiga = path.extname(it.rel).toLowerCase();
+  const relNovo = ext === extAntiga ? it.rel : it.rel.slice(0, it.rel.length - extAntiga.length) + ext;
+  const destino = path.resolve(base, relNovo);
+  if (!destino.startsWith(path.resolve(base) + path.sep)) throw new Error('caminho fora da pasta base');
+  fs.mkdirSync(path.dirname(destino), { recursive: true });
+  await fs.promises.copyFile(origem, destino);
+  if (relNovo !== it.rel) {
+    await organizerRef.religarFaixa(it.id, relNovo, it.rel);
+    try { fs.unlinkSync(path.join(base, it.rel)); } catch (e) { /* já não existe */ }
+  }
+  lg.info(`faixas/reparar: ${it.id} rebaixada do YouTube (${it.yt}) -> ${relNovo}`);
+}
+
+ipcMain.handle('faixas:diagnostico', () => faixasDiagnosticar());
+
+ipcMain.handle('faixas:reparar', async (event, { remover = [] } = {}) => {
+  if (faixasReparando) return { ok: false, error: 'Já existe um reparo em andamento.' };
+  faixasReparando = true;
+  try {
+    const d = await faixasDiagnosticar();
+    if (!d.ok) return d;
+    if (!d.rede) return { ok: false, error: 'Sem conexão: por enquanto só dá para diagnosticar.' };
+    const base = getBasePath();
+    const limpar = new Set();
+    let baixando = 0;
+    let retiradas = 0;
+    let semResposta = 0;
+
+    const deezer = d.itens.filter((i) => i.origem === 'deezer');
+    for (let k = 0; k < deezer.length; k += 5) {
+      const lote = deezer.slice(k, k + 5);
+      const st = await Promise.all(lote.map((i) => deezerStatusFaixa(i.id)));
+      lote.forEach((i, j) => {
+        if (st[j] === 'retirada') { limpar.add(i.id); retiradas++; return; }
+        if (st[j] !== 'ok') { semResposta++; return; }
+        if (i.motivo === 'zerado' && i.rel) { try { fs.unlinkSync(path.join(base, i.rel)); } catch (e) { /* segue */ } }
+        filaAdd('/download', { type: 'track', music_id: Number(i.id), add_to_playlist: false, create_zip: false });
+        baixando++;
+      });
+    }
+
+    const confirmadas = new Set((remover || []).map(String));
+    for (const i of d.itens) if (i.origem === 'nenhuma' && confirmadas.has(i.id)) limpar.add(i.id);
+
+    const yts = d.itens.filter((i) => i.origem === 'youtube');
+    if (yts.length) {
+      (async () => {
+        let ok = 0;
+        for (const i of yts) {
+          try { await ytRebaixar(i); ok++; } catch (e) { lg.warn(`faixas/reparar: youtube ${i.yt}: ${e && e.message ? e.message : e}`); }
+        }
+        lg.info(`faixas/reparar: ${ok}/${yts.length} faixa(s) do YouTube rebaixada(s)`);
+      })();
+    }
+
+    let removidas = 0;
+    if (limpar.size) {
+      const ids = [...limpar];
+      const r = await organizerRef.removerReferenciasFaixas(ids);
+      histRemoverIds(ids);
+      removidas = ids.length;
+      lg.info(`faixas/reparar: ${removidas} faixa(s) sem origem limpa(s) (${r.indice} no índice, ${r.linhas} linha(s) de .m3u8)`);
+    }
+
+    const partes = [];
+    if (baixando) partes.push(`${baixando} enfileirada(s) na Deezer`);
+    if (yts.length) partes.push(`${yts.length} do YouTube baixando em segundo plano`);
+    if (removidas) partes.push(`${removidas} referência(s) removida(s)${retiradas ? ` (${retiradas} retirada(s) da Deezer)` : ''}`);
+    if (semResposta) partes.push(`${semResposta} sem resposta da Deezer (nada removido)`);
+    return { ok: true, msg: partes.length ? partes.join(' · ') + '.' : 'Nada a reparar.' };
+  } catch (e) {
+    lg.warn('faixas/reparar: ' + (e && e.stack ? e.stack : e));
+    return { ok: false, error: e && e.message ? e.message : String(e) };
+  } finally {
+    faixasReparando = false;
+  }
+});
+
 // Álbuns que o usuário mandou baixar como álbum (diferente dos álbuns "distribuídos" das faixas soltas)
 const albumsBaixadosArquivo = () => path.join(app.getPath('userData'), 'albuns-baixados.json');
 function albumsBaixadosLer() {
@@ -838,13 +1237,14 @@ ipcMain.handle('api:albumTracks', async (event, { id }) => {
   if (!/^\d+$/.test(String(id))) return { ok: false, error: 'id de álbum inválido' };
   let erroPublico = '';
   try {
-    const res = await fetch(`https://api.deezer.com/album/${id}/tracks?limit=100`);
-    if (!res.ok) {
-      erroPublico = `HTTP ${res.status}`;
-    } else {
+    const faixas = [];
+    for (let index = 0; ; index += 100) {
+      const res = await fetch(`https://api.deezer.com/album/${id}/tracks?limit=100&index=${index}`);
+      if (!res.ok) { erroPublico = `HTTP ${res.status}`; break; }
       const json = await res.json();
-      if (json.error) erroPublico = json.error.message || 'erro do Deezer';
-      else return { ok: true, data: json.data || [] };
+      if (json.error) { erroPublico = json.error.message || 'erro do Deezer'; break; }
+      faixas.push(...(json.data || []));
+      if (!json.next || !(json.data || []).length) return { ok: true, data: faixas };
     }
   } catch (e) {
     erroPublico = e.message;
@@ -947,6 +1347,25 @@ ipcMain.handle('api:artistByName', async (event, { name }) => {
     if (!lista.length) return { ok: false, error: 'artista não encontrado' };
     const achado = lista.find((a) => String(a.name).toLowerCase() === nome.toLowerCase()) || lista[0];
     return { ok: true, data: { id: achado.id, name: achado.name } };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+ipcMain.handle('api:searchArtists', async (event, { query }) => {
+  const termo = String(query || '').trim();
+  if (!termo) return { ok: true, data: [] };
+  try {
+    const res = await fetch('https://api.deezer.com/search/artist?limit=6&q=' + encodeURIComponent(termo));
+    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+    const json = await res.json();
+    if (json.error) return { ok: false, error: json.error.message || 'erro do Deezer' };
+    const data = (json.data || []).map((a) => ({
+      id: a.id,
+      name: a.name,
+      picture: a.picture_small || a.picture || ''
+    }));
+    return { ok: true, data };
   } catch (e) {
     return { ok: false, error: e.message };
   }
@@ -1467,6 +1886,71 @@ ipcMain.handle('deezer:requireSession', async (event, opts) => {
   return { ok: status === 'ok', status };
 });
 
+ipcMain.handle('deezer:logout', async () => {
+  try {
+    if (servidor) {
+      await servidor.stop();
+      servidor.clearArl();
+    }
+    sessaoCache = { at: 0, status: 'unknown' };
+    gwSessao = null;
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+// ============================================================================
+// ===== Contas: Spotify (PKCE) e YouTube (cookies.txt) =======================
+// ============================================================================
+let contas = null; // criado no app.whenReady (antes do servidor)
+
+const semConta = { ok: false, error: 'contas indisponíveis' };
+
+ipcMain.handle('spotify:state', () => (contas ? { ok: true, ...contas.spotify.getState() } : semConta));
+ipcMain.handle('spotify:saveConfig', (event, o) => (contas ? contas.spotify.saveCredentials(o || {}) : semConta));
+ipcMain.handle('spotify:login', async () => (contas ? contas.spotify.login() : semConta));
+ipcMain.handle('spotify:sessao', async (event, opts) =>
+  contas ? contas.spotify.sessao({ forcar: !!(opts && opts.forcar) }) : 'unknown');
+ipcMain.handle('spotify:logout', () => (contas ? contas.spotify.logout() : semConta));
+
+ipcMain.handle('youtube:state', () => (contas ? { ok: true, ...contas.youtube.getState() } : semConta));
+// Login numa janela do app (cookies exportados sozinhos)
+let youtubeLoginFn = null;
+ipcMain.handle('youtube:login', async (event) => {
+  if (!contas) return semConta;
+  if (!youtubeLoginFn) {
+    youtubeLoginFn = createYoutubeLogin({
+      electron: { BrowserWindow, app, shell },
+      importar: (texto) => contas.youtube.importar(texto),
+      log: LOG.child('youtube-login')
+    });
+  }
+  return youtubeLoginFn(BrowserWindow.fromWebContents(event.sender));
+});
+
+// Plano B: importar um cookies.txt exportado do navegador
+ipcMain.handle('youtube:importar', async (event) => {
+  if (!contas) return semConta;
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Escolha o cookies.txt do YouTube',
+    properties: ['openFile'],
+    filters: [{ name: 'cookies.txt', extensions: ['txt'] }, { name: 'Todos', extensions: ['*'] }]
+  });
+  if (r.canceled || !r.filePaths.length) return { ok: false, error: 'cancelado' };
+  try {
+    const st = fs.statSync(r.filePaths[0]);
+    if (st.size > 5 * 1024 * 1024) return { ok: false, error: 'arquivo grande demais para ser um cookies.txt' };
+    return contas.youtube.importar(fs.readFileSync(r.filePaths[0], 'utf8'));
+  } catch (e) {
+    return { ok: false, error: 'não consegui ler o arquivo' };
+  }
+});
+ipcMain.handle('youtube:sessao', async (event, opts) =>
+  contas ? contas.youtube.sessao({ forcar: !!(opts && opts.forcar) }) : 'unknown');
+ipcMain.handle('youtube:logout', () => (contas ? contas.youtube.logout() : semConta));
+
 // ============================================================================
 // ===== Perfil online (API privada gw-light, autenticada pelo ARL) ===========
 // ============================================================================
@@ -1738,6 +2222,73 @@ async function perfilFavIds(forcar) {
 
 // Datas em que cada faixa foi favoritada (id -> unix seg), guardadas em disco p/ a aba Local funcionar offline
 const datasArquivo = () => path.join(app.getPath('userData'), 'favoritos-datas.json');
+// ===== Histórico de reprodução (aba Início) =====
+// historico.json = { tracks: { id: { t, a, c, d } }, plays: [ { id, ts, s, o } ] }
+// ts = ms da escuta | s = segundos realmente ouvidos | o = 1 se tocou do disco (offline)
+const HIST_MAX = 50000;
+const histArquivo = () => path.join(app.getPath('userData'), 'historico.json');
+let histCache = null;
+let histTimer = null;
+function histCarregar() {
+  if (histCache) return histCache;
+  try {
+    const j = JSON.parse(fs.readFileSync(histArquivo(), 'utf8')) || {};
+    histCache = {
+      tracks: j.tracks && typeof j.tracks === 'object' ? j.tracks : {},
+      plays: Array.isArray(j.plays) ? j.plays : []
+    };
+  } catch (e) {
+    histCache = { tracks: {}, plays: [] };
+  }
+  return histCache;
+}
+function histSalvar(agora) {
+  if (!histCache) return;
+  clearTimeout(histTimer);
+  const gravar = () => {
+    histTimer = null;
+    try {
+      const tmp = histArquivo() + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(histCache));
+      fs.renameSync(tmp, histArquivo());
+    } catch (e) {
+      try { LOG.child('historico').error('falha ao salvar historico.json: ' + e.message); } catch (x) { }
+    }
+  };
+  if (agora) gravar();
+  else histTimer = setTimeout(gravar, 1500);
+}
+function histAdd(e) {
+  const id = String((e && e.id) || '').trim();
+  if (!id) return { ok: false };
+  const h = histCarregar();
+  let ts = Number(e.ts) || Date.now();
+  const ultimo = h.plays.length ? h.plays[h.plays.length - 1].ts : 0;
+  if (ts <= ultimo) ts = ultimo + 1;
+  h.plays.push({ id, ts, s: Math.max(0, Math.round(Number(e.s) || 0)), o: e.o ? 1 : 0 });
+  const antigo = h.tracks[id] || {};
+  h.tracks[id] = {
+    t: String(e.title || antigo.t || '').slice(0, 200),
+    a: String(e.artist || antigo.a || '').slice(0, 200),
+    c: String(e.cover || antigo.c || ''),
+    d: Math.round(Number(e.dur) || antigo.d || 0)
+  };
+  if (h.plays.length > HIST_MAX) h.plays.splice(0, h.plays.length - HIST_MAX);
+  histSalvar(false);
+  return { ok: true, ts };
+}
+function histSegs(ts, s) {
+  const h = histCarregar();
+  for (let i = h.plays.length - 1; i >= 0 && i >= h.plays.length - 50; i--) {
+    if (h.plays[i].ts === ts) {
+      h.plays[i].s = Math.max(h.plays[i].s, Math.round(Number(s) || 0));
+      histSalvar(false);
+      return { ok: true };
+    }
+  }
+  return { ok: false };
+}
+
 function datasLer() {
   try { return JSON.parse(fs.readFileSync(datasArquivo(), 'utf8')) || {}; } catch (e) { return {}; }
 }
@@ -2190,12 +2741,24 @@ function createWindow() {
 
 app.whenReady().then(() => {
   protocol.handle('dtmedia', tratarDtmedia);
-  if (process.platform === 'win32') app.setAppUserModelId('com.local.deezerplayer.v2');
+  if (process.platform === 'win32') app.setAppUserModelId('com.israelnogueira.opensound');
   createSplash();
   splashSet(5, "Iniciando…");
 
+  contas = createAccounts({
+    userDataDir: app.getPath('userData'),
+    keychain: {
+      available: () => safeStorage.isEncryptionAvailable(),
+      encrypt: (texto) => safeStorage.encryptString(texto),
+      decrypt: (buffer) => safeStorage.decryptString(buffer)
+    },
+    openExternal: (url) => shell.openExternal(url).then(() => ({ ok: true }), (e) => ({ ok: false, error: e.message })),
+    log: LOG.child('contas')
+  });
+
   servidor = createServer({
     getBasePath,
+    youtubeCookiesFile: contas.youtubeCookiesFile,
     onStart: filaAoSubirServidor,
     userDataDir: app.getPath('userData'),
     resourcesPath: app.isPackaged ? process.resourcesPath : path.join(__dirname, 'resources'),
@@ -2273,6 +2836,10 @@ app.whenReady().then(() => {
     (l[nivel] || l.info)(String(msg), dado);
   });
   ipcMain.handle('favorites:datas', () => datasLer());
+  ipcMain.handle('hist:add', (event, e) => histAdd(e || {}));
+  ipcMain.handle('hist:segs', (event, o) => histSegs(Number(o && o.ts), o && o.s));
+  ipcMain.handle('hist:get', () => { const h = histCarregar(); return { tracks: h.tracks, plays: h.plays }; });
+  ipcMain.handle('hist:limpar', () => { histCache = { tracks: {}, plays: [] }; histSalvar(true); return { ok: true }; });
   ipcMain.handle('log:abrir', () => shell.openPath(LOG.dir));
   ipcMain.handle('logs:carregar', () => ({ entries: LOG.lerDia(1500), seq: LOG.seq() }));
   ipcMain.handle('logs:limpar', () => ({ ok: LOG.limpar() }));
@@ -2573,6 +3140,11 @@ app.whenReady().then(() => {
     const fid = String(id || '');
     if (!/^\d+$/.test(fid)) return { ok: false, error: 'id inválido' };
     return organizer.favsRemove(fid);
+  });
+
+  ipcMain.handle('favorites:reorder', (event, ids) => {
+    if (!Array.isArray(ids)) return { ok: false, error: 'lista inválida' };
+    return lockFavs(() => organizer.favsReordenar(ids.map(String)));
   });
 
   // ===== Playlists do usuário =====
