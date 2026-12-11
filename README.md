@@ -4,7 +4,7 @@
 
 **Player de música gratuito, independente e Open Source. Sua música. Suas regras. Sua liberdade.**
 
-Para Windows (x64) e Linux (x64 pelo instalador; x64 e arm64 pelo npm).
+Para Windows (x64), Linux (x64 pelo instalador; x64 e arm64 pelo npm) e macOS (experimental, via npm).
 
 ## Instalação pelo npm (recomendado no Windows)
 
@@ -37,6 +37,14 @@ Na instalação ele baixa o Electron (~100 MB) e no primeiro uso baixa os compon
 - O login do Deezer guarda a sessão no chaveiro do sistema (Secret Service, ex.: `gnome-keyring`). No GNOME/KDE padrão já vem ativo; em ambientes mínimos, instale e ative o `gnome-keyring`, ou o app vai pedir login toda vez e pode recusar downloads.
 - A bandeja do sistema aparece onde o desktop suporta; no GNOME puro sem extensão de AppIndicator o app funciona normal, só sem o ícone da bandeja.
 - No Ubuntu 23.10 ou superior, o comando `opensound` pode pedir para liberar o sandbox do Electron. Rode o comando que ele mostrar (repita após atualizar o app).
+
+### macOS (experimental)
+
+- Instale sem `sudo` (Node via [nvm](https://github.com/nvm-sh/nvm) ou [nodejs.org](https://nodejs.org/)).
+- No primeiro uso o app baixa o Python e roda `pip install` (download maior que no Windows) — precisa de internet.
+- O login do Deezer guarda a sessão no Keychain; o macOS pede autorização uma vez.
+- Intel e Apple Silicon (M1+) suportados. Sem instalador `.dmg` por enquanto (só npm).
+- Achou algo quebrado? Abra um [issue](https://github.com/israel-nogueira/open-sound/issues).
 
 ## Instaladores
 

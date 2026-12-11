@@ -546,6 +546,9 @@ command = ${iniValue(ytdlpCmd)}
     return f ? { ok: true, data: { file: path.join(destDir, f) } } : { ok: false, error: 'arquivo de áudio não encontrado' };
   };
 
-  return { apiBase, getArl, saveArl, clearArl, status, start, stop, restart, buscarYoutube, baixarAudioYoutube };
+  // Descarta o runtime em cache (inclusive o "não achei"): usado após baixar o runtime com o app aberto
+  const recarregarRuntime = () => { runtimeCache = null; runtimeCacheAt = 0; };
+
+  return { apiBase, getArl, saveArl, clearArl, status, start, stop, restart, buscarYoutube, baixarAudioYoutube, recarregarRuntime };
 
 };

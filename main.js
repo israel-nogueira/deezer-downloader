@@ -1909,8 +1909,32 @@ function getBasePath() {
   return cfg.basePath && fs.existsSync(cfg.basePath) ? cfg.basePath : null;
 }
 
+let runtimeRetryAt = 0;
+const RUNTIME_RETRY_COOLDOWN = 10 * 60 * 1000; // baixa de novo, no máximo, a cada 10 min
+
 ipcMain.handle('server:status', async () => {
-  const st = await servidor.status();
+  let st = await servidor.status();
+  // Engine ausente (ex.: o download falhou no boot): tenta baixar de novo aqui,
+  // então o "Verificar de novo" do modal de pré-requisitos funciona como retry.
+  // O boot não marca o cooldown, então a 1ª verificação após a falha tenta na hora.
+  if (st.engine === 'missing') {
+    const agora = Date.now();
+    if (agora - runtimeRetryAt > RUNTIME_RETRY_COOLDOWN) {
+      runtimeRetryAt = agora;
+      lg.info('runtime ausente: tentando baixar de novo…');
+      const rt = await ensureRuntime({
+        userDataDir: app.getPath('userData'),
+        resourcesPath: app.isPackaged ? process.resourcesPath : path.join(__dirname, 'resources'),
+        log: LOG.child('runtime')
+      });
+      if (rt.ok) {
+        if (servidor.recarregarRuntime) servidor.recarregarRuntime();
+        st = await servidor.status();
+      } else {
+        lg.warn('runtime retry: ' + String(rt.error || '').split('\n')[0]);
+      }
+    }
+  }
   if (st.ready || st.running || st.engine === 'missing' || st.arl !== 'saved') return st;
   await servidor.start();
   return servidor.status();

@@ -4,7 +4,7 @@
 //
 // Windows : baixa o bundle .tar.gz do GitHub Releases do open-sound
 // Linux   : baixa o Python (python-build-standalone) e roda pip install
-// macOS   : ainda não suportado
+// macOS   : igual ao Linux (builds x86_64/aarch64-apple-darwin do python-build-standalone)
 //
 // Destino : <userData>/runtime/python/...
 // Pula tudo se já existir o runtime embutido (instalador .exe / AppImage / deb)
@@ -60,40 +60,87 @@ const abrir = (url, headers, redirs = 5) =>
       }
       if (code !== 200) {
         res.resume();
-        return reject(new Error('HTTP ' + code + ' em ' + url));
+        const extra = code === 403 ? ' (limite de requisições do GitHub? aguarde alguns minutos e tente de novo)' : '';
+        return reject(new Error('HTTP ' + code + ' em ' + url + extra));
       }
-      resolve(res);
+      resolve({ res, req });
     });
     req.on('error', reject);
     req.setTimeout(30000, () => req.destroy(new Error('timeout de conexão')));
   });
 
 const getJson = async (url) => {
-  const res = await abrir(url, { Accept: 'application/vnd.github+json' });
+  const headers = { Accept: 'application/vnd.github+json' };
+  if (process.env.GITHUB_TOKEN) headers.Authorization = 'Bearer ' + process.env.GITHUB_TOKEN;
+  const { res } = await abrir(url, headers);
   const chunks = [];
   for await (const c of res) chunks.push(c);
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 };
 
-// baixa para `dest` e devolve o sha256 (hex) calculado durante o download
-const baixar = async (url, dest, onFrac) => {
-  const res = await abrir(url, {});
-  const total = Number(res.headers['content-length']) || 0;
-  const hash = crypto.createHash('sha256');
-  const out = fs.createWriteStream(dest);
-  let got = 0;
-  await new Promise((resolve, reject) => {
+const STALL_MS = 60000; // sem dados por tanto tempo = travou, aborta (o loop tenta de novo)
+const DOWNLOAD_TENTATIVAS = 3;
+
+// Uma tentativa de download para `dest`; devolve o sha256 (hex) calculado.
+// Aborta se ficar STALL_MS sem receber dados (antes travava para sempre no splash).
+const baixarUmaVez = (url, dest, onFrac) =>
+  new Promise(async (resolve, reject) => {
+    let res;
+    let req;
+    try {
+      ({ res, req } = await abrir(url, {}));
+    } catch (e) {
+      return reject(e);
+    }
+    const total = Number(res.headers['content-length']) || 0;
+    const hash = crypto.createHash('sha256');
+    const out = fs.createWriteStream(dest);
+    let got = 0;
+    let settled = false;
+    let parado = null;
+    const done = (fn, v) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(parado);
+      fn(v);
+    };
+    const armar = () => {
+      clearTimeout(parado);
+      parado = setTimeout(() => {
+        const e = new Error(`download travou (sem dados por ${Math.round(STALL_MS / 1000)}s)`);
+        try { req.destroy(e); } catch (x) { /* ok */ }
+        try { res.destroy(e); } catch (x) { /* ok */ }
+        try { out.destroy(e); } catch (x) { /* ok */ }
+        done(reject, e);
+      }, STALL_MS);
+    };
+    armar();
     res.on('data', (c) => {
       got += c.length;
       hash.update(c);
       if (total) onFrac(got / total);
+      armar();
     });
-    res.on('error', reject);
-    out.on('error', reject);
-    out.on('finish', resolve);
+    res.on('error', (e) => done(reject, e));
+    out.on('error', (e) => done(reject, e));
+    out.on('finish', () => done(resolve, hash.digest('hex')));
     res.pipe(out);
   });
-  return hash.digest('hex');
+
+// baixa para `dest` com retry (limpa o parcial antes de cada tentativa)
+const baixar = async (url, dest, onFrac, info) => {
+  let err = null;
+  for (let t = 1; t <= DOWNLOAD_TENTATIVAS; t++) {
+    try {
+      try { fs.rmSync(dest, { force: true }); } catch (e) { /* ok */ }
+      return await baixarUmaVez(url, dest, onFrac);
+    } catch (e) {
+      err = e;
+      info(`download falhou (${e.message}). ` + (t < DOWNLOAD_TENTATIVAS ? 'Tentando de novo…' : 'Sem mais tentativas.'));
+      if (t < DOWNLOAD_TENTATIVAS) await new Promise((r) => setTimeout(r, t * 2000));
+    }
+  }
+  throw err;
 };
 
 // ---- processos ------------------------------------------------------
@@ -116,8 +163,16 @@ const rodar = (exe, args, opts = {}) =>
 // tar do Windows 10+ (bsdtar). cwd = pasta do arquivo, para nunca passar "C:\..." ao tar
 // (o GNU tar interpretaria "C:" como host remoto).
 const tarExe = ehWin ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
-const extrair = (arquivo) =>
-  rodar(tarExe, ['-xzf', path.basename(arquivo)], { cwd: path.dirname(arquivo) });
+const extrair = async (arquivo) => {
+  try {
+    await rodar(tarExe, ['-xzf', path.basename(arquivo)], { cwd: path.dirname(arquivo) });
+  } catch (e) {
+    if (e && e.code === 'ENOENT') {
+      throw new Error('ferramenta tar não encontrada' + (ehWin ? ' (precisa do Windows 10 1803 ou superior)' : ' (instale o tar)'));
+    }
+    throw e;
+  }
+};
 
 // ---- troca de pasta -------------------------------------------------
 // No Windows o antivírus costuma segurar os arquivos recém-extraídos (EPERM no rename):
@@ -142,6 +197,12 @@ const mover = async (de, para, info) => {
 const alvoLinux = () => {
   if (process.arch === 'x64') return 'x86_64-unknown-linux-gnu';
   if (process.arch === 'arm64') return 'aarch64-unknown-linux-gnu';
+  return null;
+};
+
+const alvoMac = () => {
+  if (process.arch === 'x64') return 'x86_64-apple-darwin';
+  if (process.arch === 'arm64') return 'aarch64-apple-darwin';
   return null;
 };
 
@@ -177,14 +238,13 @@ const executar = async ({ userDataDir, resourcesPath, onProgress, log }) => {
   const base = runtimeDir(userDataDir);
   if (jaPronto(base)) return { ok: true, kind: 'downloaded' };
 
-  if (process.platform === 'darwin') return { ok: false, error: 'macOS ainda não é suportado' };
-  if (!ehWin && process.platform !== 'linux') {
+  if (!ehWin && process.platform !== 'linux' && process.platform !== 'darwin') {
     return { ok: false, error: 'sistema não suportado: ' + process.platform };
   }
   if (ehWin && process.arch !== 'x64') {
     return { ok: false, error: 'Windows ' + process.arch + ' ainda não é suportado' };
   }
-  const triple = ehWin ? null : alvoLinux();
+  const triple = ehWin ? null : process.platform === 'darwin' ? alvoMac() : alvoLinux();
   if (!ehWin && !triple) return { ok: false, error: 'arquitetura não suportada: ' + process.arch };
 
   const tmp = base + '.tmp';
@@ -207,14 +267,16 @@ const executar = async ({ userDataDir, resourcesPath, onProgress, log }) => {
     const arquivo = path.join(tmp, 'runtime.tar.gz');
     const fimDownload = ehWin ? 85 : 55;
     info('baixando ' + url);
-    const hash = await baixar(url, arquivo, (f) => prog(f * fimDownload, 'Baixando componentes…'));
+    const hash = await baixar(url, arquivo, (f) => prog(f * fimDownload, 'Baixando componentes…'), info);
     if (sha && hash !== sha) throw new Error('checksum inválido no download');
     if (!sha) info('sem checksum para verificar');
 
     prog(fimDownload, 'Extraindo…');
     await extrair(arquivo);
     fs.rmSync(arquivo, { force: true });
-    if (!fs.existsSync(pythonPath(tmp))) throw new Error('Python não encontrado após extrair');
+    if (!fs.existsSync(pythonPath(tmp))) {
+      throw new Error('Python não encontrado após extrair — o antivírus pode ter removido arquivos. Verifique a quarentena do antivírus e tente de novo');
+    }
 
     // troca tmp -> base
     fs.rmSync(base, { recursive: true, force: true });
@@ -230,7 +292,22 @@ const executar = async ({ userDataDir, resourcesPath, onProgress, log }) => {
     }
 
     prog(96, 'Verificando…');
-    await rodar(pythonPath(base), ['-c', 'import deezer_downloader'], { timeout: 60000 });
+    // A 1ª execução pode ser lenta (antivírus escaneando): tenta 3x antes de desistir
+    let verErr = null;
+    for (let t = 1; t <= 3; t++) {
+      try {
+        await rodar(pythonPath(base), ['-c', 'import deezer_downloader'], { timeout: 60000 });
+        verErr = null;
+        break;
+      } catch (e) {
+        verErr = e;
+        if (t < 3) {
+          info(`verificação ${t}/3 falhou, tentando de novo…`);
+          await new Promise((r) => setTimeout(r, 3000));
+        }
+      }
+    }
+    if (verErr) throw verErr;
     fs.writeFileSync(
       path.join(base, MARKER),
       JSON.stringify({ v: RUNTIME_VERSION, at: new Date().toISOString() })
