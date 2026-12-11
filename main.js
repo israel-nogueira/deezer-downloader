@@ -3,16 +3,18 @@
 // biblioteca, capas). O servidor nativo vive em server.js; a organização
 // dos downloads (índice, capas, .m3u8, retry) vive em organizer.js.
 
-const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, screen, Tray, Menu, nativeImage, protocol, net } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage, screen, Tray, Menu, nativeImage, protocol, net, session } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const createOrganizer = require('./organizer');
 const createServer = require('./server');
+const { ensureRuntime } = require('./runtime');
 const createAccounts = require('./accounts');
 const createYoutubeLogin = require('./youtube-login');
+const { identidadeChrome } = require('./youtube-login');
 const createLogger = require('./logger');
 
-app.setPath('userData', path.join(app.getPath('appData'), 'Deezer Player'));
+app.setPath('userData', path.join(app.getPath('appData'), 'OpenSound'));
 
 const LOG = createLogger(path.join(app.getPath('userData'), 'logs'));
 const lg = LOG.child('main');
@@ -360,10 +362,13 @@ function mostrarApp() {
 
 function criarTray() {
   if (tray) return;
-  const icone = nativeImage
-    .createFromPath(path.join(__dirname, 'renderer', 'favicon.png'))
-    .resize({ width: 16, height: 16 });
-  tray = new Tray(icone);
+  // No Linux sem bandeja (GNOME puro sem AppIndicator) o new Tray() lança:
+  // o app segue normal, só sem o ícone.
+  try {
+    const icone = nativeImage
+      .createFromPath(path.join(__dirname, 'renderer', 'favicon.png'))
+      .resize({ width: 16, height: 16 });
+    tray = new Tray(icone);
   tray.setToolTip('OpenSound');
   tray.setContextMenu(
     Menu.buildFromTemplate([
@@ -395,6 +400,10 @@ function criarTray() {
     const w = mostrarApp();
     if (w && modoMini) descompactarJanela(w);
   });
+  } catch (e) {
+    tray = null;
+    lg.warn('bandeja indisponível: ' + (e && e.message ? e.message : e));
+  }
 }
 
 // ===== IPC: janela =====
@@ -1726,9 +1735,13 @@ async function completarFaixas(tracks, concorrencia = 10) {
   await Promise.all(Array.from({ length: Math.min(concorrencia, pendentes.length) }, worker));
 }
 
+let loginWin = null; // popup atual (para focar numa 2ª tentativa em vez de só errar)
+let deezerUaOk = false; // client hints registrados uma vez (a partição vive até o app fechar)
+
 function captureDeezerArl() {
   return new Promise((resolve) => {
     let done = false;
+    let erroLoad = null;
     const win = new BrowserWindow({
       width: 480,
       height: 720,
@@ -1743,15 +1756,56 @@ function captureDeezerArl() {
         sandbox: true
       }
     });
+    loginWin = win;
 
     const ses = win.webContents.session;
+
+    // Identidade de Chrome comum: o login via Google/Apple barra o UA do
+    // Electron ("navegador inseguro"). Mesma técnica do youtube-login.js.
+    try {
+      const id = identidadeChrome(process, app);
+      ses.setUserAgent(id.userAgent, id.acceptLanguage);
+      if (!deezerUaOk) {
+        const md = id.userAgentMetadata;
+        const fmt = (lista) => lista.map((b) => `"${b.brand}";v="${b.version}"`).join(', ');
+        const hints = {
+          'sec-ch-ua': fmt(md.brands),
+          'sec-ch-ua-mobile': '?0',
+          'sec-ch-ua-platform': `"${md.platform}"`,
+          'sec-ch-ua-full-version-list': fmt(md.fullVersionList),
+          'sec-ch-ua-platform-version': `"${md.platformVersion}"`,
+          'sec-ch-ua-arch': `"${md.architecture}"`,
+          'sec-ch-ua-bitness': `"${md.bitness}"`,
+          'sec-ch-ua-model': '""',
+          'sec-ch-ua-wow64': '?0'
+        };
+        const baixos = ['sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform'];
+        ses.webRequest.onBeforeSendHeaders(
+          { urls: ['*://*.deezer.com/*', '*://*.google.com/*', '*://*.gstatic.com/*', '*://*.googleapis.com/*', '*://*.apple.com/*', '*://*.facebook.com/*'] },
+          (details, cb) => {
+            const h = details.requestHeaders;
+            const existentes = {};
+            for (const k of Object.keys(h)) existentes[k.toLowerCase()] = k;
+            for (const [nome, valor] of Object.entries(hints)) {
+              // baixa entropia: sempre; alta entropia: só se o navegador já a enviaria
+              if (baixos.includes(nome) || existentes[nome]) {
+                h[existentes[nome] || nome] = valor;
+              }
+            }
+            cb({ requestHeaders: h });
+          }
+        );
+        deezerUaOk = true;
+      }
+    } catch (e) { /* segue com o UA padrão */ }
 
     const finish = (arl) => {
       if (done) return;
       done = true;
       ses.cookies.removeListener('changed', onChanged);
+      if (loginWin === win) loginWin = null;
       if (!win.isDestroyed()) win.close();
-      resolve(arl || null);
+      resolve(arl ? { arl } : { arl: null, error: erroLoad });
     };
 
     const onChanged = (event, cookie, cause, removed) => {
@@ -1763,21 +1817,43 @@ function captureDeezerArl() {
     };
 
     ses.cookies.on('changed', onChanged);
+    win.webContents.on('did-fail-load', (e, code, desc, url, isMainFrame) => {
+      if (!isMainFrame || code === -3) return; // -3 = navegação cancelada (normal)
+      erroLoad = 'não abriu o Deezer (' + desc + '). Verifique a internet e tente de novo';
+      lg.warn('deezer-login: ' + erroLoad);
+      finish(null);
+    });
     win.on('closed', () => finish(null));
-    win.loadURL('https://www.deezer.com/login');
+    win.loadURL('https://www.deezer.com/login').catch(() => { /* tratado em did-fail-load */ });
   });
 }
 
 let loginBusy = false;
 
-ipcMain.handle('deezer:login', async () => {
-  if (loginBusy) return { ok: false, error: 'login já em andamento' };
+ipcMain.handle('deezer:login', async (event) => {
+  if (loginBusy) {
+    try { if (loginWin && !loginWin.isDestroyed()) loginWin.focus(); } catch (e) { /* ok */ }
+    return { ok: false, error: 'login já em andamento' };
+  }
   loginBusy = true;
   try {
-    const arl = await captureDeezerArl();
-    if (!arl) return { ok: false, error: 'login cancelado' };
+    // usuário novo: sem pasta base o servidor não sobe, então pede antes do login
+    if (!getBasePath()) {
+      const sel = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
+        title: 'Escolha a pasta base da biblioteca',
+        properties: ['openDirectory', 'createDirectory']
+      });
+      if (sel.canceled || !sel.filePaths.length) {
+        return { ok: false, error: 'escolha a pasta da biblioteca para continuar' };
+      }
+      writeConfig({ basePath: sel.filePaths[0] });
+    }
+    const { arl, error } = await captureDeezerArl();
+    if (!arl) return { ok: false, error: error || 'login cancelado' };
     const r = await servidor.restart(arl);
-    return r.ok ? { ok: true, port: r.port } : { ok: false, error: r.error };
+    if (!r.ok) return { ok: false, error: r.error };
+    sessaoCache = { at: 0, status: 'unknown' }; // o ARL é novo: descarta o veredito antigo
+    return { ok: true, port: r.port };
   } finally {
     loginBusy = false;
   }
@@ -1892,6 +1968,9 @@ ipcMain.handle('deezer:logout', async () => {
       await servidor.stop();
       servidor.clearArl();
     }
+    // Apaga os cookies da janela de login: sem isso o próximo login
+    // reaproveitaria a sessão antiga (ou travava sem disparar o cookie).
+    try { await session.fromPartition('deezer-login').clearStorageData(); } catch (e) { /* ok */ }
     sessaoCache = { at: 0, status: 'unknown' };
     gwSessao = null;
     return { ok: true };
@@ -2739,7 +2818,7 @@ function createWindow() {
 }
 
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   protocol.handle('dtmedia', tratarDtmedia);
   if (process.platform === 'win32') app.setAppUserModelId('com.israelnogueira.opensound');
   createSplash();
@@ -2755,6 +2834,21 @@ app.whenReady().then(() => {
     openExternal: (url) => shell.openExternal(url).then(() => ({ ok: true }), (e) => ({ ok: false, error: e.message })),
     log: LOG.child('contas')
   });
+
+  // runtime (Python + deezer-downloader): no instalador já vem embutido; via npm baixa no 1º uso
+  {
+    const rt = await ensureRuntime({
+      userDataDir: app.getPath('userData'),
+      resourcesPath: app.isPackaged ? process.resourcesPath : path.join(__dirname, 'resources'),
+      log: LOG.child('runtime'),
+      onProgress: (pct, msg) => splashSet(5 + Math.round(pct * 0.14), msg)
+    });
+    if (!rt.ok) {
+      lg.warn('runtime indisponível: ' + String(rt.error || '').split('\n')[0]);
+      splashSet(19, 'Componentes de download indisponíveis (modo offline)');
+      await new Promise((r) => setTimeout(r, 2500));
+    }
+  }
 
   servidor = createServer({
     getBasePath,

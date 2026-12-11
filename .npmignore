@@ -1,0 +1,10 @@
+# Assets sem referência no app (restos de PWA/site) — fora do pacote npm.
+# O electron-builder não lê este arquivo, então os instaladores não mudam.
+renderer/favicon.svg
+renderer/logo-icone.png
+renderer/og-image.png
+renderer/web-app-manifest-192x192.png
+renderer/web-app-manifest-512x512.png
+renderer/site.webmanifest
+renderer/apple-touch-icon.png
+renderer/favicon-96x96.png

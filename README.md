@@ -1,108 +1,62 @@
 <p align="center">
-  <img src="renderer/topo-readme-md.png" alt="Deezer Offline" width="100%">
+  <img src="renderer/logo-horizontal.png" alt="OpenSound" width="420">
 </p>
 
-<h1 align="center">Deezer Offline</h1>
+**Player de música gratuito, independente e Open Source. Sua música. Suas regras. Sua liberdade.**
 
-<p align="center">
-  <b>Baixe, organize e ouça sua biblioteca do Deezer no desktop — sem Docker, sem Python instalado.</b>
-</p>
+Para Windows (x64) e Linux (x64 pelo instalador; x64 e arm64 pelo npm).
 
-<p align="center">
-  <a href="https://github.com/israel-nogueira/deezer-downloader/releases/latest/download/deezer-offline-setup.exe">
-    <img src="https://img.shields.io/badge/Baixar%20instalador-%C3%BAltimo%20release-a238ff?style=for-the-badge&logo=windows&logoColor=white" alt="Baixar instalador">
-  </a>
-</p>
+## Instalação pelo npm (recomendado no Windows)
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Electron-45-2b2b3c?style=for-the-badge&logo=electron&logoColor=white" alt="Electron">
-  <img src="https://img.shields.io/badge/Runtime-0%20depend%C3%AAncias-3fb950?style=for-the-badge" alt="Zero dependências em runtime">
-  <img src="https://img.shields.io/badge/Plataforma-Windows-0078D6?style=for-the-badge&logo=windows11&logoColor=white" alt="Windows">
-  <img src="https://img.shields.io/badge/Status-Em%20desenvolvimento-a238ff?style=for-the-badge" alt="Status">
-  <img src="https://img.shields.io/badge/Licen%C3%A7a-ISC-4c4c55?style=for-the-badge" alt="Licença">
-</p>
+É o jeito que não sofre bloqueio do SmartScreen: nada é baixado pelo navegador, então o Windows não marca os arquivos como vindos da internet.
 
----
+1. Instale o Node.js LTS (22.12 ou superior): [nodejs.org](https://nodejs.org/) ou `winget install OpenJS.NodeJS.LTS`.
+2. Num terminal, rode:
 
-## 🎧 O que é
+```bash
+npm install -g opensound
+```
 
-O **Deezer Offline** é um app de desktop (Electron) que funciona como um painel completo para baixar e organizar músicas do Deezer. Ele busca faixas, álbuns e playlists, toca preview de 30 segundos, baixa no formato que você escolher e organiza tudo numa biblioteca no disco — com capas, pastas por artista e listas `.m3u8`. E o melhor: funciona **offline** e **não exige Docker nem Python instalado** na sua máquina.
+Se der erro de permissão (EACCES/EPERM), abra o terminal como administrador e repita.
 
-> Feito sobre o [`kmille2/deezer-downloader`](https://github.com/kmille2/deezer-downloader). Precisa de uma conta Deezer.
+3. Abra o app com:
 
-## ✨ Funcionalidades
+```bash
+opensound
+```
 
-<div align="center">
+Na instalação ele baixa o Electron (~100 MB) e no primeiro uso baixa os componentes de download (~25 MB), então é preciso ter internet.
 
-| | |
-|:---|:---|
-| 🔍 **Busca unificada** | Ache faixas, álbuns e playlists num campo só, com filtros por tipo |
-| 🎨 **Páginas de Artista e Álbum** | Top músicas, discografia e capas em alta |
-| ▶️ **Preview de 30s** | Ouça antes de baixar, direto no player integrado |
-| ⬇️ **Downloads** | Faixa avulsa, álbum inteiro ou playlist, com status em tempo real |
-| 🗂️ **Biblioteca organizada** | Pastas por artista, álbuns e playlists — com capas salvas no disco |
-| 🎵 **Player completo** | Shuffle, anterior/próxima, repetir, volume e capa local |
-| 🏷️ **Selo [offline]** | Veja o que já está no disco sem precisar rebaixar |
-| 🔐 **Login seguro** | Sua credencial fica criptografada, nunca em texto puro |
+### Linux
 
-</div>
+- Instale sem `sudo` (por exemplo, com Node via [nvm](https://github.com/nvm-sh/nvm)).
+- Dependências de sistema (Debian/Ubuntu) — sem elas o Electron nem abre:
+  ```bash
+  sudo apt install libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 xdg-utils libatspi2.0-0 libuuid1 libsecret-1-0
+  ```
+- O login do Deezer guarda a sessão no chaveiro do sistema (Secret Service, ex.: `gnome-keyring`). No GNOME/KDE padrão já vem ativo; em ambientes mínimos, instale e ative o `gnome-keyring`, ou o app vai pedir login toda vez e pode recusar downloads.
+- A bandeja do sistema aparece onde o desktop suporta; no GNOME puro sem extensão de AppIndicator o app funciona normal, só sem o ícone da bandeja.
+- No Ubuntu 23.10 ou superior, o comando `opensound` pode pedir para liberar o sandbox do Electron. Rode o comando que ele mostrar (repita após atualizar o app).
 
----
+## Instaladores
 
-## 🚀 Como conseguir o app
+Windows (`.exe`), Linux (`.AppImage` e `.deb`): [Releases](https://github.com/israel-nogueira/open-sound/releases).
 
-Três caminhos, do mais rápido ao mais completo:
+O `.exe` não é assinado, então o Windows pode mostrar o aviso do SmartScreen ("o Windows protegeu o PC"). É só clicar em "Mais informações" → "Executar mesmo assim". Para não ver esse aviso, prefira a instalação pelo npm acima.
 
-### 1️⃣ Rodar pelo Node
+## Rodando pelo código
 
-Ideal pra testar e fuçar no código:
-
-```powershell
-git clone https://github.com/israel-nogueira/deezer-downloader.git
-cd deezer-downloader
+```bash
+git clone https://github.com/israel-nogueira/open-sound.git
+cd open-sound
 npm install
 npm start
 ```
 
-### 2️⃣ Compilar e gerar o instalador
+Gerar instaladores: `npm run dist:win` (no Windows) ou `npm run dist:linux` (no Linux).
 
-Pra empacotar o app do seu jeito, a partir do código que você acabou de clonar:
+## Créditos e licença
 
-```powershell
-npm run dist
-```
+Usa o [deezer-downloader](https://github.com/kmille2/deezer-downloader). Precisa de uma conta Deezer para os recursos do Deezer.
 
-O `electron-builder` gera o instalador em `dist\` — e ele já leva o **motor de download embutido**, então quem instala **não precisa ter Node, Python ou Docker** na máquina.
-
-### 3️⃣ Baixar o `.exe` pronto
-
-Sem clonar nada, apenas baixar instalar e pronto:
-
-<p >
-  <a href="https://github.com/israel-nogueira/deezer-downloader/releases/download/v1.0.0/deezer-offline-setup.exe">
-  <b>⬇️ Baixar o instalador — deezer-offline-setup.exe (138 MB)</b></a>
-</p>
-
---- 
-
-### 🧩 100% standalone em runtime
-
-O app **não usa nenhuma biblioteca de terceiros**: o `package.json` não tem `dependencies`, e o `npm install` traz **apenas ferramentas de desenvolvimento** (Electron e o empacotador) — nenhuma delas entra no app exportado. O código do app é só seu, mais built-ins do Node. Instalou, exportou, pronto.
-
-## 🔒 Sua credencial
-
-O app guarda sua credencial de acesso (ARL) **criptografada** no cofre do próprio sistema operacional (DPAPI do Windows) — nunca em texto puro e nunca em arquivo versionado. Ela é usada apenas para autorizar seus downloads.
-
-## 🗺️ Status
-
-Em desenvolvimento ativo. A busca, os downloads, o player, o login e a organização automática da biblioteca já funcionam. O próximo grande passo é o **empacotamento com instalador** — é ele que publica o primeiro `.exe` em *Releases*.
-
-## 👩‍💻 Para desenvolvedores
-
-Arquitetura, APIs internas, estrutura de arquivos, decisões de produto e as armadilhas conhecidas estão no **[README-DEV.md](README-DEV.md)**.
-
----
-
-<p align="center">
-  Feito com 🎧 e Electron · sobre o <a href="https://github.com/kmille2/deezer-downloader">kmille2/deezer-downloader</a>
-</p>
+Licença [GPL-3.0-only](LICENSE).

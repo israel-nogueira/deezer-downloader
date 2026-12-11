@@ -6155,6 +6155,14 @@
 		bannerFechado = "";
 	}
 
+	// true quando há ARL guardado (distingue "nunca logou" de "sessão venceu")
+	async function temArlSalvo() {
+		try {
+			const cfg = backend.configGet ? await backend.configGet() : null;
+			return !!(cfg && cfg.arl === "saved");
+		} catch (e) { return false; }
+	}
+
 	bannerFechar?.addEventListener("click", () => {
 		bannerEl.classList.remove("on");
 		bannerFechado = bannerMotivo;
@@ -6236,33 +6244,33 @@
 		}
 		document.getElementById("s-login")?.click();
 	}
-	// ===== Modal de pré-requisitos (#m-docker) =====
-	const modalDocker = document.getElementById("m-docker");
-	const dockerTitle = document.getElementById("m-docker-title");
-	const dockerSub = document.getElementById("m-docker-sub");
-	const dockerSteps = document.getElementById("m-docker-steps");
-	const dockerMsg = document.getElementById("m-docker-msg");
-	const dockerAction = document.getElementById("m-docker-action");
-	const dockerActionLabel = document.getElementById("m-docker-action-label");
-	const dockerRecheck = document.getElementById("m-docker-recheck");
+	// ===== Modal de pré-requisitos (#m-prereq) =====
+	const modalPrereq = document.getElementById("m-prereq");
+	const prereqTitle = document.getElementById("m-prereq-title");
+	const prereqSub = document.getElementById("m-prereq-sub");
+	const prereqSteps = document.getElementById("m-prereq-steps");
+	const prereqMsg = document.getElementById("m-prereq-msg");
+	const prereqAction = document.getElementById("m-prereq-action");
+	const prereqActionLabel = document.getElementById("m-prereq-action-label");
+	const prereqRecheck = document.getElementById("m-prereq-recheck");
 
-	let dockerAcao = null; // 'login' | 'start' | null
+	let prereqAcao = null; // 'login' | 'start' | null
 
-	function dockerFechar() {
-		modalDocker?.classList.remove("on");
-		dockerAcao = null;
+	function prereqFechar() {
+		modalPrereq?.classList.remove("on");
+		prereqAcao = null;
 	}
 
 	async function checarServidor() {
 		if (!backend.serverStatus) return;
-		if (dockerMsg) dockerMsg.textContent = "";
-		if (dockerRecheck) dockerRecheck.disabled = true;
+		if (prereqMsg) prereqMsg.textContent = "";
+		if (prereqRecheck) prereqRecheck.disabled = true;
 
 		const st = await backend.serverStatus();
-		if (dockerRecheck) dockerRecheck.disabled = false;
+		if (prereqRecheck) prereqRecheck.disabled = false;
 
 		if (st && st.ready) {
-			dockerFechar();
+			prereqFechar();
 			const checkMsg = document.getElementById("s-check-msg");
 			if (checkMsg) {
 				checkMsg.style.color = "#1db954";
@@ -6316,62 +6324,56 @@
 			acao = "login";
 		}
 
-		if (dockerTitle) dockerTitle.textContent = titulo;
-		if (dockerSub) dockerSub.textContent = sub;
-		if (dockerSteps) {
-			dockerSteps.innerHTML = passos
+		if (prereqTitle) prereqTitle.textContent = titulo;
+		if (prereqSub) prereqSub.textContent = sub;
+		if (prereqSteps) {
+			prereqSteps.innerHTML = passos
 				.map((p) => `<li>${esc(p)}</li>`)
 				.join("");
 		}
-		if (dockerActionLabel) dockerActionLabel.textContent = acaoLabel || "";
-		if (dockerAction) dockerAction.style.display = acao ? "" : "none";
-		dockerAcao = acao;
-		modalDocker?.classList.add("on");
+		if (prereqActionLabel) prereqActionLabel.textContent = acaoLabel || "";
+		if (prereqAction) prereqAction.style.display = acao ? "" : "none";
+		prereqAcao = acao;
+		modalPrereq?.classList.add("on");
 	}
 
-	dockerRecheck?.addEventListener("click", () => checarServidor());
+	prereqRecheck?.addEventListener("click", () => checarServidor());
 
-	dockerAction?.addEventListener("click", async () => {
-		if (!dockerAcao) return;
-		dockerAction.disabled = true;
+	prereqAction?.addEventListener("click", async () => {
+		if (!prereqAcao) return;
+		prereqAction.disabled = true;
 		try {
-			if (dockerAcao === "login") {
+			if (prereqAcao === "login") {
 				const r = await backend.deezerLogin?.();
 				if (r && r.ok) {
 					esconderBannerOffline();
 					await checarServidor();
-				} else if (dockerMsg) {
-					dockerMsg.textContent = (r && r.error) || "login cancelado";
+					try { await backend.deezerSessao?.({ forcar: true }); } catch (e) { }
+					carregarBiblioteca();
+				} else if (prereqMsg) {
+					prereqMsg.textContent = (r && r.error) || "login cancelado";
 				}
-			} else if (dockerAcao === "start") {
+			} else if (prereqAcao === "start") {
 				const r = await backend.serverStart?.();
 				if (r && r.ready) {
 					await checarServidor();
-				} else if (dockerMsg) {
-					dockerMsg.textContent = (r && r.error) || "não subiu";
+				} else if (prereqMsg) {
+					prereqMsg.textContent = (r && r.error) || "não subiu";
 				}
 			}
 		} finally {
-			dockerAction.disabled = false;
+			prereqAction.disabled = false;
 		}
 	});
 
-	modalDocker?.addEventListener("click", (e) => {
-		if (e.target === modalDocker) dockerFechar();
+	modalPrereq?.addEventListener("click", (e) => {
+		if (e.target === modalPrereq) prereqFechar();
 	});
 
 
 
 
-	document.getElementById("m-docker-action")?.addEventListener("click", async () => {
-		const r = await backend.deezerLogin?.();
-		if (r && r.ok) {
-			esconderBannerOffline();
-			document.getElementById("m-docker")?.classList.remove("on");
-			try { await backend.deezerSessao?.({ forcar: true }); } catch (e) { }
-			carregarBiblioteca();
-		}
-	});
+	// (não duplicar: o botão acima já tem handler único para login/start)
 
 	let garantindo = false;
 	/* ==========================================================================
@@ -7099,7 +7101,8 @@
 			if (st && st.ok) return true;
 
 			if (st && st.status === "expired") {
-				mostrarBannerOffline("sessao", true);
+				// sem ARL salvo = nunca logou: o modal de pré-requisitos já explica; sem banner de "venceu"
+				if (await temArlSalvo()) mostrarBannerOffline("sessao", true);
 				abrirModalLogin();
 				return false;
 			}
@@ -7120,7 +7123,9 @@
 		try {
 			const s = await backend.deezerSessao();
 			if (s === "expired") {
-				mostrarBannerOffline("sessao");
+				// sem ARL salvo = nunca logou: não mostra "sessão venceu" (ex.: 1ª execução)
+				if (await temArlSalvo()) mostrarBannerOffline("sessao");
+				else if (bannerMotivo === "sessao") esconderBannerOffline();
 			} else if (s === "unknown") {
 				// rede caiu / gateway fora: avisa, mas não fala em "sessão vencida"
 				mostrarBannerOffline("rede");

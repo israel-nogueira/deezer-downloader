@@ -1,6 +1,6 @@
 {
 	"name": "opensound",
-	"version": "1.0.0",
+	"version": "1.0.1",
 	"description": "OpenSound — Player de música gratuito, independente e Open Source. Sua música. Suas regras. Sua liberdade.",
 	"productName": "OpenSound",
 	"main": "main.js",
@@ -19,10 +19,10 @@
 	"license": "GPL-3.0-only",
 	"type": "commonjs",
 	"bin": {
-		"opensound": "bin/offtune.js"
+		"opensound": "bin/opensound.js"
 	},
 	"files": [
-		"bin/",
+		"bin/opensound.js",
 		"main.js",
 		"preload.js",
 		"server.js",
@@ -30,10 +30,11 @@
 		"organizer.js",
 		"logger.js",
 		"thumbnail.js",
+		"runtime.js",
 		"renderer/",
-		"resources/server/",
 		"README.md",
-		"LICENSE"
+		"LICENSE",
+		"youtube-login.js"
 	],
 	"engines": {
 		"node": ">=22.12.0"
@@ -42,12 +43,12 @@
 		"start": "electron .",
 		"test": "echo \"Error: no test specified\" && exit 1",
 		"prepare:linux": "node scripts/prepare-python-linux.js",
-		"pack": "electron-builder --dir",
-		"dist": "electron-builder",
-		"dist:win": "electron-builder --win --x64",
-		"dist:linux": "npm run prepare:linux && electron-builder --linux --x64",
-		"release:win": "electron-builder --win --x64 --publish always",
-		"release:linux": "npm run prepare:linux && electron-builder --linux --x64 --publish always"
+		"pack": "node scripts/build.js --dir",
+		"dist": "node scripts/build.js",
+		"dist:win": "node scripts/build.js --win --x64",
+		"dist:linux": "npm run prepare:linux && node scripts/build.js --linux --x64",
+		"release:win": "node scripts/build.js --win --x64 --publish always",
+		"release:linux": "npm run prepare:linux && node scripts/build.js --linux --x64 --publish always"
 	},
 	"keywords": [
 		"opensound",
@@ -66,13 +67,9 @@
 		"digital-freedom"
 	],
 	"dependencies": {
+		"electron": "^45.7.0",
 		"koffi": "^2.9.0",
-		"youtubei.js": "^18.3.0",
-		"split.js": "^1.6.5"
-	},
-	"devDependencies": {
-		"electron": "^45.0.0",
-		"electron-builder": "^26.4.1"
+		"youtubei.js": "^18.3.0"
 	},
 	"build": {
 		"appId": "com.israelnogueira.opensound",
@@ -91,6 +88,7 @@
 			"organizer.js",
 			"logger.js",
 			"thumbnail.js",
+			"runtime.js",
 			"renderer/**/*",
 			"package.json",
 			"LICENSE"
@@ -161,5 +159,8 @@
 				"libsecret-1-0"
 			]
 		}
+	},
+	"devDependencies": {
+		"electron-builder": "^26.4.1"
 	}
 }

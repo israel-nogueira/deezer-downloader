@@ -26,7 +26,7 @@ O painel conversa com um servidor local que o próprio app sobe (`server.js`):
 - inicia junto com o app e é encerrado junto (`before-quit` → `taskkill /T /F`);
 - o modo **waitress** é obrigatório: `python -c "from deezer_downloader.cli.runner import main; main()" -c <ini>`. Rodar `python -m deezer_downloader.cli.runner` liga o Flask **debug com reloader** (dois processos, morre fácil).
 
-Arquivos gerados a cada início em `%APPDATA%\deezer-player\`:
+Arquivos gerados a cada início em `%APPDATA%\OpenSound\`:
 
 | Arquivo | Para quê |
 |---|---|
@@ -42,7 +42,7 @@ Instalação limpa do zero = `npm start` (ou o app empacotado) e o login do Deez
 ## 2. Estrutura do projeto
 
 ```
-deezer-player\
+open-sound\
 ├─ package.json        main: main.js | scripts.start: "electron ."
 ├─ main.js             janela sem borda + IPC (janela, servidor, API pública, config, login, biblioteca, capas)
 ├─ server.js           servidor nativo: runtime, porta, ini, ARL, start/stop/restart
@@ -206,7 +206,7 @@ Cada tarefa: `{id, description, args, state, result, exception, progress: [cur, 
 
 ### Config do servidor
 
-`configuration.py` lê o `.ini` passado em `-c` — `%APPDATA%\deezer-player\server\deezer-downloader.ini`, gerado pelo `server.js` a cada início. `DEEZER_COOKIE_ARL` e `DEEZER_QUALITY` (`mp3` ou `flac`) **sobrescrevem** o `.ini`.
+`configuration.py` lê o `.ini` passado em `-c` — `%APPDATA%\OpenSound\server\deezer-downloader.ini`, gerado pelo `server.js` a cada início. `DEEZER_COOKIE_ARL` e `DEEZER_QUALITY` (`mp3` ou `flac`) **sobrescrevem** o `.ini`.
 
 O servidor **não sobe** se:
 
@@ -318,11 +318,11 @@ Os ids são os mesmos que o servidor usa no `/download`.
 
 Botão **Configurações → Entrar com Deezer** (`deezer:login`):
 
-1. `captureDeezerArl()` abre `https://www.deezer.com/login` numa janela com **sessão só em memória** (`partition: 'deezer-login'`, sem `persist:`), observa o cookie `arl` e fecha ao capturá-lo (`null` se o usuário fechar sem logar).
+1. `captureDeezerArl()` abre `https://www.deezer.com/login` numa janela com **sessão só em memória** (`partition: 'deezer-login'`, sem `persist:`), observa o cookie `arl` e fecha ao capturá-lo (`null` se o usuário fechar sem logar). A janela se apresenta como Chrome comum (mesma técnica do login do YouTube) para o login via Google/Apple não ser barrado; falha de rede retorna erro próprio em vez de "login cancelado". Se já houver login em andamento, a janela existente é focada.
 2. `servidor.restart(arl)` para o processo atual e sobe de novo com o ARL novo, passado **só** por `env` (`DEEZER_COOKIE_ARL` + `DEEZER_QUALITY=mp3`).
-3. Só **depois** que o `/queue` responde o ARL é gravado em `%APPDATA%\deezer-player\arl.bin` (`safeStorage` → DPAPI). Se a subida falhar, nada é gravado.
+3. Só **depois** que o `/queue` responde o ARL é gravado em `%APPDATA%\OpenSound\arl.bin` (`safeStorage` → DPAPI). Se a subida falhar, nada é gravado.
 
-O ARL nunca vai para a tela, nunca é gravado em texto puro e é mascarado nas mensagens de erro (`split(arl).join('***')`).
+O ARL nunca vai para a tela, nunca é gravado em texto puro e é mascarado nas mensagens de erro (`split(arl).join('***')`). O logout (`deezer:logout`) para o servidor, apaga o `arl.bin` e limpa os cookies da partição `deezer-login` (sem isso o próximo login reaproveitaria a sessão antiga). O login com sucesso invalida o cache da sessão.
 
 ### `server.js`
 
@@ -347,14 +347,14 @@ Depois do modal da pasta base, `initBase()` chama `initServidor()`, que consulta
 | `running: false` | O Deezer está desligado | **Ligar o Deezer** → `server:start` |
 | rodando, mas `/queue` não responde | O Deezer não respondeu | **Entrar novamente** → `deezer:login` |
 
-Os ids do HTML continuam `m-docker*` (herança do Docker); só o texto mudou.
+Os ids do HTML são `m-prereq*`.
 
 ---
 
 ## 8. Segurança ⚠️
 
 - O **ARL** é chave de acesso à conta Deezer. **Nunca cole ARL em chat, log ou arquivo versionado.**
-- **Onde ele vive:** só em `%APPDATA%\deezer-player\arl.bin`, criptografado com `safeStorage` (DPAPI — só o seu usuário do Windows descriptografa), e na memória do processo Python como variável de ambiente. O `.ini` tem apenas um placeholder de zeros.
+- **Onde ele vive:** só em `%APPDATA%\OpenSound\arl.bin`, criptografado com `safeStorage` (DPAPI — só o seu usuário do Windows descriptografa), e na memória do processo Python como variável de ambiente. O `.ini` tem apenas um placeholder de zeros.
 - O log do servidor guarda no máximo 4 KB e passa por `split(arl).join('***')` antes de qualquer mensagem.
 
 ---

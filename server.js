@@ -19,6 +19,7 @@ const path = require('path');
 const net = require('net');
 const { spawn, execFile } = require('child_process');
 const { promisify } = require('util');
+const { pythonPath, runtimeDir } = require('./runtime');
 
 const execFileP = promisify(execFile);
 
@@ -125,6 +126,9 @@ module.exports = ({ getBasePath, userDataDir, resourcesPath, keychain, onStart, 
       ? path.join(resourcesPath, 'server', 'python', 'python.exe')
       : path.join(resourcesPath, 'server', 'python', 'bin', 'python3');
     if (fs.existsSync(embutido)) lista.push({ kind: 'embedded', exe: embutido, pre: [] });
+    // runtime baixado no primeiro uso (instalação via npm): <userData>/runtime/python/...
+    const baixado = pythonPath(runtimeDir(userDataDir));
+    if (fs.existsSync(baixado)) lista.push({ kind: 'downloaded', exe: baixado, pre: [] });
     return lista;
   };
 

@@ -15,6 +15,7 @@ files:
       - organizer.js
       - logger.js
       - thumbnail.js
+      - runtime.js
       - renderer/**/*
       - package.json
       - LICENSE
@@ -68,4 +69,4 @@ deb:
     - libatspi2.0-0
     - libuuid1
     - libsecret-1-0
-electronVersion: 45.0.0
+electronVersion: 45.7.0

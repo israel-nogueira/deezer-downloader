@@ -2231,7 +2231,7 @@ module.exports = ({ apiCall, getBasePath, restartServer, playlistTracksFallback,
     reparandoAvatares = true;
     try {
       const base = getBasePath();
-      if (!base) return;
+      if (!base || !fs.existsSync(path.join(base, 'Artistas'))) return;
       const pastas = fs.readdirSync(path.join(base, 'Artistas'), { withFileTypes: true })
         .filter((d) => d.isDirectory()).map((d) => d.name);
       const ctxAv = ctxArtistas();
