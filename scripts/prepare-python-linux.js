@@ -2,7 +2,7 @@
 'use strict';
 // Monta o Python embutido do Linux em resources/server-linux/python
 // (python-build-standalone + deezer-downloader, waitress e yt-dlp).
-// O Windows continua usando resources/server/python (versionado no repo).
+// O Windows usa resources/server/python (gerado por scripts/prepare-python-win.js).
 // Uso: node scripts/prepare-python-linux.js [--force]
 
 const fs = require('fs');

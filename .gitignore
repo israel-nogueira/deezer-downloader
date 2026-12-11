@@ -61,18 +61,14 @@ arl.bin
 .cache/
 
 # ---------------------------------------------------------------------------
-# resources/server/python/ É VERSIONADO DE PROPÓSITO
+# Python embutido (GERADO — não versionar)
 # ---------------------------------------------------------------------------
-# O Python 3.13 embeddable + Lib/site-packages (~57 MB) fica no repositório
-# porque o app o consome via extraResources do electron-builder.
-#
-# É o padrão da comunidade Electron: evita download em runtime (rede,
-# integridade, versão) e garante que o instalador leve o motor incluso.
-#
-# NÃO adicione "resources/server/python/" neste arquivo — quem clona o repo
-# precisa do motor pra rodar o app.
-
-# Python embutido do Linux (gerado por scripts/prepare-python-linux.js)
+# Windows: node scripts/prepare-python-win.js     -> resources/server/python/
+# Linux:   node scripts/prepare-python-linux.js   -> resources/server-linux/python/
+# O electron-builder leva o motor via extraResources; quem clona o repo gera
+# com o script (npm run dist:* já roda o prepare sozinho). Quem usa via npm
+# nem precisa disso: o app baixa o runtime no 1º uso.
+resources/server/python/
 resources/server-linux/
 /landing-page
 /dist

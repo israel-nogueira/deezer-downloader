@@ -43,11 +43,12 @@
 		"start": "electron .",
 		"test": "echo \"Error: no test specified\" && exit 1",
 		"prepare:linux": "node scripts/prepare-python-linux.js",
+		"prepare:win": "node scripts/prepare-python-win.js",
 		"pack": "node scripts/build.js --dir",
 		"dist": "node scripts/build.js",
-		"dist:win": "node scripts/build.js --win --x64",
+		"dist:win": "npm run prepare:win && node scripts/build.js --win --x64",
 		"dist:linux": "npm run prepare:linux && node scripts/build.js --linux --x64",
-		"release:win": "node scripts/build.js --win --x64 --publish always",
+		"release:win": "npm run prepare:win && node scripts/build.js --win --x64 --publish always",
 		"release:linux": "npm run prepare:linux && node scripts/build.js --linux --x64 --publish always"
 	},
 	"keywords": [
