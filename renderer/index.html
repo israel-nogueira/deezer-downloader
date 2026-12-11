@@ -1524,6 +1524,90 @@
 			width: 560px;
 		}
 
+		.sp-fontes {
+			display: grid;
+			gap: 8px;
+			margin-bottom: 16px;
+			max-height: 260px;
+			overflow-y: auto;
+		}
+
+		.sp-fonte {
+			display: flex;
+			align-items: center;
+			gap: 10px;
+			padding: 10px 12px;
+			background: var(--panel2);
+			border: 1px solid var(--line);
+			border-radius: var(--r);
+			cursor: pointer;
+		}
+
+		.sp-fonte input {
+			accent-color: var(--acc);
+			flex: none;
+		}
+
+		.sp-fonte .n {
+			flex: 1;
+			overflow: hidden;
+			text-overflow: ellipsis;
+			white-space: nowrap;
+		}
+
+		.sp-fonte .t {
+			color: var(--mut);
+			font-size: 12px;
+			flex: none;
+		}
+
+		.sp-nao {
+			margin: 0 0 16px;
+			padding: 0;
+			list-style: none;
+			max-height: 180px;
+			overflow-y: auto;
+			color: var(--mut);
+			font-size: 13px;
+		}
+
+		.sp-nao li {
+			padding: 4px 0;
+			border-bottom: 1px solid var(--line);
+		}
+
+		.sp-resumo {
+			margin: 0 0 12px;
+			font-size: 14px;
+		}
+
+		#m-sp-import-fase {
+			color: var(--txt);
+		}
+
+		#m-sp-import-prog .bar {
+			margin-bottom: 8px;
+		}
+
+		.wiz-dots {
+			display: flex;
+			gap: 6px;
+			margin-bottom: 16px;
+		}
+
+		.wiz-dots i {
+			width: 26px;
+			height: 4px;
+			border-radius: 4px;
+			background: var(--panel2);
+			border: 1px solid var(--line);
+		}
+
+		.wiz-dots i.on {
+			background: linear-gradient(90deg, var(--acc), var(--acc2));
+			border-color: transparent;
+		}
+
 		.steps {
 			margin: 0 0 16px;
 			padding: 0;
@@ -3814,6 +3898,7 @@
 							<div class="acc-btns">
 								<button type="button" class="btn-ghost" id="acc-spotify-in">Entrar com Spotify</button>
 								<button type="button" class="btn-ghost" id="acc-spotify-out" hidden>Sair</button>
+								<button type="button" class="btn-ghost" id="acc-spotify-import" hidden>Importar do Spotify…</button>
 							</div>
 						</div>
 						<div id="acc-spotify-msg" class="acc-msg"></div>
@@ -3877,6 +3962,13 @@
 							<div class="inp">
 								<button type="button" class="btn-ghost" id="s-check">Verificar instalação</button>
 								<span id="s-check-msg" style="color: var(--mut); font-size: 12px"></span>
+							</div>
+						</div>
+
+						<div class="field">
+							<label>Assistente</label>
+							<div class="inp">
+								<button type="button" class="btn-ghost" id="s-wizard">Abrir assistente de configuração</button>
 							</div>
 						</div>
 
@@ -4300,6 +4392,52 @@
 				<button type="button" class="dl" id="m-prereq-action"><svg class="i sm">
 						<use href="#i-download" />
 					</svg><span id="m-prereq-action-label"></span></button>
+			</div>
+		</div>
+	</div>
+
+	<div class="modal" id="m-wizard">
+		<div class="modal-box wide">
+			<div class="wiz-dots" id="m-wizard-dots"></div>
+			<h2 id="m-wizard-title"></h2>
+			<p id="m-wizard-sub"></p>
+			<div class="modal-path empty" id="m-wizard-info" hidden></div>
+			<div class="modal-msg" id="m-wizard-msg"></div>
+			<div class="modal-acts">
+				<button type="button" class="btn-ghost" id="m-wizard-skip">Agora não</button>
+				<button type="button" class="btn-ghost" id="m-wizard-back">Voltar</button>
+				<button type="button" class="dl" id="m-wizard-next">Começar</button>
+			</div>
+		</div>
+	</div>
+
+	<div class="modal" id="m-basepath">
+		<div class="modal-box">
+			<h2>Onde salvar suas músicas?</h2>
+			<p>Antes de conectar o Deezer, escolha a pasta onde o app vai guardar suas músicas. Ao clicar abaixo, vai abrir uma janela para escolher (ou criar) a pasta — é normal, faz parte da configuração.</p>
+			<div class="modal-path empty" id="m-basepath-atual">Nenhuma pasta escolhida ainda</div>
+			<div class="modal-msg" id="m-basepath-msg"></div>
+			<div class="modal-acts">
+				<button type="button" class="btn-ghost" id="m-basepath-cancel">Agora não</button>
+				<button type="button" class="dl" id="m-basepath-pick">Escolher pasta</button>
+			</div>
+		</div>
+	</div>
+
+	<div class="modal" id="m-sp-import">
+		<div class="modal-box wide">
+			<h2>Importar do Spotify</h2>
+			<p id="m-sp-import-sub">Escolha o que trazer para a sua biblioteca. As músicas são localizadas no Deezer e baixadas para uma playlist nova.</p>
+			<div class="sp-fontes" id="m-sp-import-fontes"></div>
+			<div id="m-sp-import-prog" hidden>
+				<div class="bar"><i id="m-sp-import-bar"></i></div>
+				<div class="modal-msg" id="m-sp-import-fase"></div>
+			</div>
+			<div id="m-sp-import-result" hidden></div>
+			<div class="modal-msg" id="m-sp-import-msg"></div>
+			<div class="modal-acts">
+				<button type="button" class="btn-ghost" id="m-sp-import-cancel">Fechar</button>
+				<button type="button" class="dl" id="m-sp-import-go">Importar</button>
 			</div>
 		</div>
 	</div>

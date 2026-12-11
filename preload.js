@@ -118,6 +118,7 @@ contextBridge.exposeInMainWorld('api', {
   // ===== Configuração e servidor =====
   configGet: () => ipcRenderer.invoke('config:get'),
   pickBase: () => ipcRenderer.invoke('config:pickBase'),
+  configWizardVisto: () => ipcRenderer.invoke('config:wizardVisto'),
   serverStatus: () => ipcRenderer.invoke('server:status'),
   serverStart: () => ipcRenderer.invoke('server:start'),
   deezerLogin: () => ipcRenderer.invoke('deezer:login'),
@@ -131,6 +132,9 @@ contextBridge.exposeInMainWorld('api', {
   spotifyLogin: () => ipcRenderer.invoke('spotify:login'),
   spotifySessao: (opts) => ipcRenderer.invoke('spotify:sessao', opts || {}),
   spotifyLogout: () => ipcRenderer.invoke('spotify:logout'),
+  spotifyFontes: () => ipcRenderer.invoke('spotify:fontes'),
+  spotifyFaixas: (o) => ipcRenderer.invoke('spotify:faixas', o || {}),
+  spotifyCasar: (faixas) => ipcRenderer.invoke('spotify:casar', { faixas: faixas || [] }),
   youtubeState: () => ipcRenderer.invoke('youtube:state'),
   youtubeLogin: () => ipcRenderer.invoke('youtube:login'),
   youtubeImportar: () => ipcRenderer.invoke('youtube:importar'),

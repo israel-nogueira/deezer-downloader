@@ -9,7 +9,10 @@
 //   spotify.login()           -> { ok } | { ok:false, error }
 //   spotify.sessao({forcar})  -> 'ok' | 'expired' | 'unknown' | 'nocfg'
 //   spotify.logout()
-//   spotify.getAccessToken()  -> string | null   (renova sozinho; usado nas etapas seguintes)
+//   spotify.getAccessToken()  -> string | null   (renova sozinho)
+//   spotify.listarFontes()    -> { ok, playlists:[{id,nome,total}], curtidas }  (para a importação)
+//   spotify.listarFaixas({tipo:'playlist'|'curtidas', id}) -> { ok, faixas, total, cortado, ignoradas }
+//   spotify.casarLote(faixas) -> { ok, resultados:[{ok, id?, titulo?, artista?, capa?}] } (casa com a Deezer)
 //   youtube.getState()        -> { hasCookies, count, expiraEm }
 //   youtube.importar(texto)   -> { ok, count } | { ok:false, error }
 //   youtube.sessao({forcar})  -> 'ok' | 'expired' | 'unknown' | 'nocfg'
@@ -205,6 +208,66 @@ module.exports = ({ userDataDir, keychain, openExternal, log = console }) => {
       return spAccess.token;
     },
 
+    // Fontes importáveis: playlists do usuário + total de curtidas.
+    async listarFontes() {
+      const playlists = [];
+      let url = 'https://api.spotify.com/v1/me/playlists?limit=50';
+      let voltas = 0;
+      while (url && voltas++ < 20) {
+        const r = await spGet(url);
+        if (!r.ok) return r;
+        for (const p of (r.data.items || [])) {
+          playlists.push({ id: p.id, nome: p.name || '(sem nome)', total: (p.tracks && p.tracks.total) || 0 });
+        }
+        url = r.data.next || null;
+      }
+      const curt = await spGet('https://api.spotify.com/v1/me/tracks?limit=1');
+      if (!curt.ok) return curt;
+      return { ok: true, playlists, curtidas: (curt.data && curt.data.total) || 0 };
+    },
+
+    // Faixas de uma fonte (só metadados: nome, artistas, duração). Teto de 2000 por importação.
+    async listarFaixas({ tipo, id } = {}) {
+      const campos = encodeURIComponent('items(track(id,name,artists(name),duration_ms)),total,next');
+      let url = null;
+      if (tipo === 'curtidas') url = `https://api.spotify.com/v1/me/tracks?limit=50&fields=${campos}`;
+      else if (tipo === 'playlist' && id) url = `https://api.spotify.com/v1/playlists/${encodeURIComponent(id)}/tracks?limit=100&fields=${campos}`;
+      if (!url) return { ok: false, error: 'fonte inválida' };
+      const faixas = [];
+      let ignoradas = 0;
+      let total = 0;
+      let cortado = false;
+      while (url) {
+        const r = await spGet(url);
+        if (!r.ok) return r;
+        total = (r.data && r.data.total) || total;
+        for (const it of ((r.data && r.data.items) || [])) {
+          const t = it && it.track;
+          if (!t || !t.name) { ignoradas++; continue; }
+          if (faixas.length >= MAX_SP_FAIXAS) { cortado = true; break; }
+          faixas.push({
+            nome: t.name,
+            artistas: (t.artists || []).map((a) => a.name).filter(Boolean),
+            duracaoMs: Number(t.duration_ms) || 0
+          });
+        }
+        if (cortado) break;
+        url = (r.data && r.data.next) || null;
+      }
+      return { ok: true, faixas, total, cortado, ignoradas };
+    },
+
+    // Casa um lote (até 25) com o catálogo da Deezer. Chamadas sequenciais e espaçadas de propósito.
+    async casarLote(faixas) {
+      const lista = Array.isArray(faixas) ? faixas.slice(0, 25) : [];
+      const resultados = [];
+      for (const f of lista) {
+        resultados.push(await spCasarUma(f));
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      return { ok: true, resultados };
+    },
+
     async sessao({ forcar = false } = {}) {
       const s = spLer();
       if (!s.clientId) return 'nocfg';
@@ -244,6 +307,92 @@ module.exports = ({ userDataDir, keychain, openExternal, log = console }) => {
       return { ok: true };
     }
   };
+
+  // ===== Importação do Spotify =====
+  const MAX_SP_FAIXAS = 2000;
+
+  // GET na API do Spotify com o token da conta. Em 401 tenta renovar 1x; em 429 espera e tenta 1x.
+  async function spGet(url) {
+    for (let tent = 0; tent < 2; tent++) {
+      const tk = await spotify.getAccessToken();
+      if (!tk) return { ok: false, error: 'sessão do Spotify vencida — entre de novo' };
+      let res;
+      try {
+        res = await fetch(url, {
+          headers: { Authorization: 'Bearer ' + tk },
+          signal: AbortSignal.timeout(15000)
+        });
+      } catch (e) {
+        return { ok: false, error: 'não consegui falar com o Spotify (' + e.message + ')' };
+      }
+      if (res.status === 401) { spAccess = { token: null, exp: 0 }; continue; }
+      if (res.status === 429) {
+        const espera = Math.min(15000, (Number(res.headers.get('retry-after')) || 2) * 1000);
+        await new Promise((r) => setTimeout(r, espera));
+        continue;
+      }
+      if (!res.ok) return { ok: false, error: `Spotify respondeu HTTP ${res.status}` };
+      return { ok: true, data: await res.json().catch(() => ({})) };
+    }
+    return { ok: false, error: 'sessão do Spotify vencida — entre de novo' };
+  }
+
+  // Normaliza para comparar (minúsculas, sem acento, só letras/números).
+  const spNorm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+  // Aceita o candidato da Deezer? Exato+exato sempre; parcial só com duração compatível (±5s).
+  function spAceitar(c, nt, artistasSp, durMs) {
+    if (!c || !c.artist) return false;
+    const naDz = spNorm(c.artist.name);
+    const artistaExato = artistasSp.includes(naDz);
+    const artistaParcial = !artistaExato && artistasSp.some((a) => naDz.startsWith(a + ' ') || a.startsWith(naDz + ' '));
+    if (!artistaExato && !artistaParcial) return false;
+    const t1 = spNorm(c.title);
+    const t2 = spNorm(c.title_short);
+    const exato = t1 === nt || (!!t2 && t2 === nt);
+    const parcial = !exato && (t1.startsWith(nt + ' ') || nt.startsWith(t1 + ' ') ||
+      (!!t2 && (t2.startsWith(nt + ' ') || nt.startsWith(t2 + ' '))));
+    if (!exato && !parcial) return false;
+    if (artistaExato && exato) return true;
+    const durOk = !(durMs > 0) || Math.abs(Number(c.duration || 0) * 1000 - durMs) <= 5000;
+    if (!durOk) return false;
+    return (artistaExato && parcial) || (artistaParcial && exato);
+  }
+
+  // Casa UMA faixa do Spotify com a busca pública da Deezer (consulta exata + alternativa).
+  async function spCasarUma(f) {
+    const vazio = { ok: false };
+    const nome = String((f && f.nome) || '').trim();
+    const nomesArt = ((f && f.artistas) || []).map((a) => String(a || '').trim()).filter(Boolean);
+    const nt = spNorm(nome);
+    const artistas = nomesArt.map(spNorm).filter(Boolean);
+    const durMs = Number((f && f.duracaoMs) || 0);
+    if (!nt || !artistas.length) return vazio;
+    const principal = nomesArt[0];
+    const buscas = [
+      `https://api.deezer.com/search/track?limit=10&q=${encodeURIComponent(`artist:"${principal}" track:"${nome}"`)}`,
+      `https://api.deezer.com/search/track?limit=10&q=${encodeURIComponent(`${principal} ${nome}`)}`
+    ];
+    for (const url of buscas) {
+      let lista = [];
+      try {
+        const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+        if (!res.ok) continue;
+        lista = ((await res.json()).data) || [];
+      } catch (e) { continue; }
+      const achada = lista.find((c) => spAceitar(c, nt, artistas, durMs));
+      if (achada) {
+        return {
+          ok: true,
+          id: String(achada.id),
+          titulo: achada.title || nome,
+          artista: (achada.artist && achada.artist.name) || principal,
+          capa: (achada.album && achada.album.cover_small) || ''
+        };
+      }
+    }
+    return vazio;
+  }
 
   async function tokenRequest(params) {
     try {

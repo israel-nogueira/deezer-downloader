@@ -5888,6 +5888,10 @@
 		const btnOut = accEl(plat, "out");
 		if (btnOut) btnOut.hidden = !logado;
 		if (btnIn) btnIn.textContent = logado && status !== "ok" ? "Entrar de novo" : ACC[plat].entrar;
+		if (plat === "spotify") {
+			const bi = document.getElementById("acc-spotify-import");
+			if (bi) bi.hidden = !(logado && status === "ok");
+		}
 	}
 
 	async function accVerificarDeezer(forcar) {
@@ -5973,16 +5977,25 @@
 	loginBtn.addEventListener("click", async () => {
 		if (!backend.deezerLogin) return accMsg("deezer", "Disponível só no app Electron", "err");
 		loginBtn.disabled = true;
-		accMsg("deezer", "Faça login na janela do Deezer...");
-		const res = await backend.deezerLogin();
-		loginBtn.disabled = false;
-		if (res.ok) {
-			accMsg("deezer", "Conectado! Servidor reiniciado ✅", "ok");
-			try { await backend.deezerSessao?.({ forcar: true }); } catch (e) { }
-			const cfg = backend.configGet ? await backend.configGet() : null;
-			accPintar("deezer", "ok", { logado: !!(cfg && cfg.arl === "saved") });
-		} else {
-			accMsg("deezer", res.error, "err");
+		try {
+			const temPasta = await garantirBasePath();
+			if (!temPasta) {
+				accMsg("deezer", "Escolha a pasta para continuar a conexão.");
+				return;
+			}
+			accMsg("deezer", "Faça login na janela do Deezer...");
+			const res = await backend.deezerLogin();
+			if (!res) return;
+			if (res.ok) {
+				accMsg("deezer", "Conectado! Servidor reiniciado ✅", "ok");
+				try { await backend.deezerSessao?.({ forcar: true }); } catch (e) { }
+				const cfg = backend.configGet ? await backend.configGet() : null;
+				accPintar("deezer", "ok", { logado: !!(cfg && cfg.arl === "saved") });
+			} else {
+				accMsg("deezer", (res && res.error) || "login cancelado", "err");
+			}
+		} finally {
+			loginBtn.disabled = false;
 		}
 	});
 	accEl("deezer", "out")?.addEventListener("click", async (ev) => {
@@ -6051,6 +6064,207 @@
 	accEl("spotify", "copy")?.addEventListener("click", async () => {
 		const t = document.getElementById("acc-spotify-redirect")?.textContent || "";
 		try { await navigator.clipboard.writeText(t); mostrarToast("Redirect URI copiado"); } catch (e) { }
+	});
+
+	// ---- Importar do Spotify (playlists + curtidas; o áudio vem do Deezer) ----
+	// Sem fechar por Esc/clique fora de propósito: o cancelamento passa pelo botão,
+	// que interrompe o laço entre uma chamada e outra.
+	const spImpModal = document.getElementById("m-sp-import");
+	const spImpFontes = document.getElementById("m-sp-import-fontes");
+	const spImpProg = document.getElementById("m-sp-import-prog");
+	const spImpBar = document.getElementById("m-sp-import-bar");
+	const spImpFase = document.getElementById("m-sp-import-fase");
+	const spImpResult = document.getElementById("m-sp-import-result");
+	const spImpMsg = document.getElementById("m-sp-import-msg");
+	const spImpCancel = document.getElementById("m-sp-import-cancel");
+	const spImpGo = document.getElementById("m-sp-import-go");
+	let spImpItens = [];
+	let spImpRodando = false;
+	let spImpCancelar = false;
+
+	const spImpFechar = () => { spImpModal?.classList.remove("on"); };
+	const spImpFalar = (t) => { if (spImpFase) spImpFase.textContent = t || ""; };
+	const spImpErro = (t) => { if (spImpMsg) spImpMsg.textContent = t || ""; };
+	const spImpBarra = (pct) => { if (spImpBar) spImpBar.style.width = Math.max(0, Math.min(100, pct)) + "%"; };
+
+	function spImpEtapa(nome) {
+		if (spImpFontes) spImpFontes.hidden = nome !== "fontes";
+		if (spImpProg) spImpProg.hidden = nome !== "prog";
+		if (spImpResult) spImpResult.hidden = nome !== "result";
+		if (spImpGo) spImpGo.style.display = nome === "fontes" ? "" : "none";
+	}
+
+	async function spImpAbrir() {
+		if (!backend.spotifyFontes) { accMsg("spotify", "Disponível só no app Electron", "err"); return; }
+		spImpErro("");
+		if (spImpResult) spImpResult.innerHTML = "";
+		spImpEtapa("fontes");
+		if (spImpFontes) spImpFontes.innerHTML = '<div class="sp-fonte"><span class="n">Carregando suas playlists…</span></div>';
+		if (spImpGo) spImpGo.disabled = true;
+		spImpModal?.classList.add("on");
+		try {
+			// O áudio vem do Deezer, então ele precisa estar pronto antes
+			const st = backend.serverStatus ? await backend.serverStatus() : null;
+			if (!st || !st.ready) {
+				const dica = !st || st.engine === "missing"
+					? "Falta o componente de download. Reinstale o app e tente de novo."
+					: st.arl !== "saved"
+						? "Entre com o Deezer primeiro (na mesma tela, acima) — o áudio da importação vem de lá."
+						: "O Deezer está desligado. Ligue o servidor na tela inicial e tente de novo.";
+				if (spImpFontes) spImpFontes.innerHTML = "";
+				spImpErro(dica);
+				return;
+			}
+			const f = await backend.spotifyFontes();
+			if (!f || !f.ok) {
+				if (spImpFontes) spImpFontes.innerHTML = "";
+				spImpErro((f && f.error) || "não consegui falar com o Spotify");
+				await accVerificarSpotify(true);
+				return;
+			}
+			const itens = [];
+			if (f.curtidas > 0) itens.push({ tipo: "curtidas", id: "", nome: "Músicas curtidas", total: f.curtidas });
+			for (const p of (f.playlists || [])) {
+				if (!p.total) continue;
+				itens.push({ tipo: "playlist", id: p.id, nome: p.nome, total: p.total });
+			}
+			if (!itens.length) {
+				if (spImpFontes) spImpFontes.innerHTML = "";
+				spImpErro("Nada para importar: nenhuma playlist com músicas nem curtidas.");
+				return;
+			}
+			if (spImpFontes) {
+				spImpFontes.innerHTML = itens.map((it, i) =>
+					`<label class="sp-fonte"><input type="radio" name="sp-fonte" value="${i}"${i === 0 ? " checked" : ""}>` +
+					`<span class="n">${esc(it.nome)}</span><span class="t">${it.total} música${it.total === 1 ? "" : "s"}</span></label>`
+				).join("");
+			}
+			spImpItens = itens;
+			if (spImpGo) spImpGo.disabled = false;
+		} catch (e) {
+			if (spImpFontes) spImpFontes.innerHTML = "";
+			spImpErro("não consegui abrir a importação");
+		}
+	}
+
+	function spImpMostrarResultado({ titulo, feitas, total, naoCasadas, falhas, cortado, ignoradas }) {
+		spImpEtapa("result");
+		let html = `<p class="sp-resumo">Playlist <b>${esc(titulo)}</b>: <b>${feitas}</b> de ${total} baixadas.</p>`;
+		if (cortado) html += `<p class="sp-resumo">A fonte passou do limite de 2000 músicas — o restante ficou de fora.</p>`;
+		if (ignoradas > 0) html += `<p class="sp-resumo">${ignoradas} indisponível(eis) no Spotify ${ignoradas === 1 ? "foi ignorada" : "foram ignoradas"}.</p>`;
+		const pendentes = naoCasadas.map((de) => ({ de, motivo: "não achei no Deezer" }))
+			.concat((falhas || []).map((x) => ({ de: x.de, motivo: x.erro })));
+		if (pendentes.length) {
+			const MAX = 50;
+			html += `<p class="sp-resumo">Não entraram (${pendentes.length}):</p><ul class="sp-nao">` +
+				pendentes.slice(0, MAX).map((p) => `<li>${esc(p.de)} — ${esc(p.motivo)}</li>`).join("") +
+				`</ul>` + (pendentes.length > MAX ? `<p class="sp-resumo">+${pendentes.length - MAX} outras.</p>` : "");
+		}
+		if (spImpResult) spImpResult.innerHTML = html;
+		mostrarToast(`"${titulo}" importada (${feitas}/${total})`);
+	}
+
+	async function spImpExecutar() {
+		const idx = Number((spImpFontes?.querySelector('input[name="sp-fonte"]:checked') || {}).value);
+		const fonte = spImpItens[idx];
+		if (!fonte) { spImpErro("Escolha uma fonte."); return; }
+		spImpRodando = true;
+		spImpCancelar = false;
+		spImpErro("");
+		spImpEtapa("prog");
+		if (spImpCancel) { spImpCancel.textContent = "Cancelar"; spImpCancel.disabled = false; }
+		spImpBarra(0);
+		try {
+			// 1) faixas do Spotify
+			spImpFalar("Buscando músicas no Spotify…");
+			const fx = await backend.spotifyFaixas({ tipo: fonte.tipo, id: fonte.id });
+			if (!fx || !fx.ok) throw new Error((fx && fx.error) || "falha no Spotify");
+			const faixas = fx.faixas || [];
+			if (!faixas.length) throw new Error("Essa fonte veio vazia.");
+			if (spImpCancelar) return;
+
+			// 2) casar com a Deezer (lotes de 25)
+			const casadas = [];
+			const naoCasadas = [];
+			const LOTE = 25;
+			for (let i = 0; i < faixas.length; i += LOTE) {
+				if (spImpCancelar) return;
+				const lote = faixas.slice(i, i + LOTE);
+				spImpFalar(`Localizando no Deezer ${Math.min(i + LOTE, faixas.length)}/${faixas.length}…`);
+				spImpBarra((i / faixas.length) * 50);
+				const r = await backend.spotifyCasar(lote);
+				if (!r || !r.ok) throw new Error((r && r.error) || "falha no casamento");
+				(r.resultados || []).forEach((m, j) => {
+					const orig = lote[j] || {};
+					const de = `${(orig.artistas || []).join(", ")} — ${orig.nome || "?"}`;
+					if (m && m.ok) casadas.push({ ...m, de });
+					else naoCasadas.push(de);
+				});
+			}
+			if (spImpCancelar) return;
+			if (!casadas.length) throw new Error("Nenhuma música foi localizada no Deezer.");
+
+			// 3) playlist nova (nome único)
+			spImpFalar("Criando a playlist…");
+			spImpBarra(50);
+			const base = `Spotify - ${fonte.nome}`.slice(0, 80);
+			let titulo = "";
+			for (let n = 0; n < 25 && !titulo; n++) {
+				const cand = n === 0 ? base : `${base} (${n + 1})`;
+				const c = await backend.playlistsCreate(cand);
+				if (!c || !c.ok) throw new Error((c && c.error) || "não consegui criar a playlist");
+				if (!c.jaExistia) titulo = c.title || cand;
+			}
+			if (!titulo) throw new Error("Não consegui um nome livre para a playlist.");
+			if (spImpCancelar) return;
+
+			// 4) baixar + adicionar uma a uma (usa a fila normal de download)
+			const falhas = [];
+			let feitas = 0;
+			for (const m of casadas) {
+				if (spImpCancelar) return;
+				spImpFalar(`Baixando ${feitas + 1}/${casadas.length} — ${m.artista} — ${m.titulo}`);
+				spImpBarra(50 + ((feitas / casadas.length) * 50));
+				try {
+					const a = await backend.playlistsAddFaixa(titulo, m.id);
+					if (a && a.ok) feitas++;
+					else falhas.push({ de: m.de, erro: (a && a.error) || "falha" });
+				} catch (e) {
+					falhas.push({ de: m.de, erro: (e && e.message) || "falha" });
+				}
+			}
+			spImpBarra(100);
+
+			// 5) resultado
+			carregarBiblioteca();
+			spImpMostrarResultado({
+				titulo, feitas, total: casadas.length, naoCasadas, falhas,
+				cortado: !!fx.cortado, ignoradas: fx.ignoradas || 0
+			});
+		} catch (e) {
+			spImpEtapa("fontes");
+			spImpErro((e && e.message) || "falha na importação");
+		} finally {
+			spImpRodando = false;
+			const cancelou = spImpCancelar;
+			spImpCancelar = false;
+			if (spImpCancel) { spImpCancel.textContent = "Fechar"; spImpCancel.disabled = false; }
+			if (spImpGo) spImpGo.disabled = false;
+			if (cancelou) {
+				spImpFechar();
+				mostrarToast("Importação cancelada");
+			}
+		}
+	}
+
+	document.getElementById("acc-spotify-import")?.addEventListener("click", () => spImpAbrir());
+	spImpGo?.addEventListener("click", () => { if (!spImpRodando) spImpExecutar(); });
+	spImpCancel?.addEventListener("click", () => {
+		if (spImpRodando) {
+			spImpCancelar = true;
+			spImpCancel.disabled = true;
+			spImpCancel.textContent = "Cancelando…";
+		} else spImpFechar();
 	});
 
 	// ---- YouTube
@@ -6244,6 +6458,239 @@
 		}
 		document.getElementById("s-login")?.click();
 	}
+	// ===== Modal da pasta base (#m-basepath) =====
+	// Usuário novo clicava em "Entrar com Deezer" e caía direto no seletor
+	// de pastas sem entender por quê. Agora o modal explica antes e só abre
+	// o seletor depois do "Escolher pasta". Retorna true para seguir o login.
+	const modalBase = document.getElementById("m-basepath");
+	const baseAtual = document.getElementById("m-basepath-atual");
+	const baseMsg = document.getElementById("m-basepath-msg");
+	const basePick = document.getElementById("m-basepath-pick");
+	const baseCancel = document.getElementById("m-basepath-cancel");
+
+	function garantirBasePath() {
+		return new Promise((resolve) => {
+			(async () => {
+				try {
+					if (!backend.configGet) return resolve(true); // fora do Electron: o login trata
+					const cfg = await backend.configGet();
+					if (cfg && cfg.basePath) return resolve(true);
+				} catch (e) {
+					return resolve(true); // falhou: segue o fluxo antigo (backend pede a pasta)
+				}
+				if (baseAtual) {
+					baseAtual.textContent = "Nenhuma pasta escolhida ainda";
+					baseAtual.classList.add("empty");
+				}
+				if (baseMsg) baseMsg.textContent = "";
+				if (basePick) basePick.disabled = false;
+				modalBase?.classList.add("on");
+				basePick?.focus();
+
+				const limpar = () => {
+					modalBase?.classList.remove("on");
+					basePick?.removeEventListener("click", onPick);
+					baseCancel?.removeEventListener("click", onCancel);
+					modalBase?.removeEventListener("click", onFora);
+					document.removeEventListener("keydown", onKey);
+				};
+				const onPick = async () => {
+					if (!backend.pickBase) {
+						if (baseMsg) baseMsg.textContent = "Disponível só no app Electron";
+						return;
+					}
+					basePick.disabled = true;
+					try {
+						const r = await backend.pickBase();
+						if (r && r.ok) {
+							if (baseAtual) {
+								baseAtual.textContent = r.basePath;
+								baseAtual.classList.remove("empty");
+							}
+							limpar();
+							resolve(true);
+						} else if (baseMsg) {
+							baseMsg.textContent = (r && r.error) || "cancelado";
+						}
+					} finally {
+						basePick.disabled = false;
+					}
+				};
+				const onCancel = () => { limpar(); resolve(false); };
+				const onFora = (e) => { if (e.target === modalBase) { limpar(); resolve(false); } };
+				const onKey = (e) => {
+					if (e.key === "Escape") { e.preventDefault(); limpar(); resolve(false); }
+					else if (e.key === "Enter") { e.preventDefault(); onPick(); }
+				};
+
+				basePick?.addEventListener("click", onPick);
+				baseCancel?.addEventListener("click", onCancel);
+				modalBase?.addEventListener("click", onFora);
+				document.addEventListener("keydown", onKey);
+			})();
+		});
+	}
+
+	// ===== Assistente de primeira execução (#m-wizard) =====
+	// Passo a passo: boas-vindas -> pasta -> Deezer -> fim. Os passos do meio
+	// só entram quando falta algo; quem já tem tudo nunca vê o assistente.
+	// Sem fechar por Esc/clique fora: a saída é pelos botões ("Agora não"
+	// dispensa de vez; dá para reabrir em Configurações > Assistente).
+	const wizModal = document.getElementById("m-wizard");
+	const wizDots = document.getElementById("m-wizard-dots");
+	const wizTitle = document.getElementById("m-wizard-title");
+	const wizSub = document.getElementById("m-wizard-sub");
+	const wizInfo = document.getElementById("m-wizard-info");
+	const wizMsgEl = document.getElementById("m-wizard-msg");
+	const wizSkip = document.getElementById("m-wizard-skip");
+	const wizBack = document.getElementById("m-wizard-back");
+	const wizNext = document.getElementById("m-wizard-next");
+	let wizPassos = [];
+	let wizIdx = 0;
+	let wizCfg = {};
+
+	const wizMsg = (t) => { if (wizMsgEl) wizMsgEl.textContent = t || ""; };
+	const wizTravado = (d) => {
+		if (wizNext) wizNext.disabled = d;
+		if (wizBack) wizBack.disabled = d;
+		if (wizSkip) wizSkip.disabled = d;
+	};
+
+	function wizRender() {
+		const passo = wizPassos[wizIdx];
+		if (wizDots) {
+			wizDots.innerHTML = wizPassos.map((_, i) => `<i class="${i <= wizIdx ? "on" : ""}"></i>`).join("");
+		}
+		const conf = {
+			ola: {
+				titulo: "Bem-vindo ao OpenSound",
+				sub: "Vamos deixar tudo pronto em menos de 1 minuto: a pasta das suas músicas e a conexão com o Deezer.",
+				next: "Começar", back: false, skip: true, info: ""
+			},
+			pasta: {
+				titulo: "Onde salvar suas músicas?",
+				sub: "Escolha a pasta onde o app vai guardar seus downloads. Dá para trocar depois nas Configurações.",
+				next: "Escolher pasta", back: true, skip: true, info: ""
+			},
+			deezer: {
+				titulo: "Conecte seu Deezer",
+				sub: "Entre com sua conta para baixar e ouvir. Vai abrir uma janela do Deezer — é só fazer login nela.",
+				next: "Entrar com Deezer", back: true, skip: true, info: ""
+			},
+			fim: {
+				titulo: "Tudo pronto!",
+				sub: "Sua pasta está escolhida e o Deezer conectado. Boa música!",
+				next: "Começar a usar", back: false, skip: false,
+				info: wizCfg.basePath ? `Pasta: ${wizCfg.basePath}` : ""
+			}
+		}[passo] || {};
+		if (wizTitle) wizTitle.textContent = conf.titulo || "";
+		if (wizSub) wizSub.textContent = conf.sub || "";
+		if (wizInfo) {
+			if (conf.info) {
+				wizInfo.textContent = conf.info;
+				wizInfo.classList.remove("empty");
+				wizInfo.hidden = false;
+			} else wizInfo.hidden = true;
+		}
+		if (wizNext) wizNext.textContent = conf.next || "Avançar";
+		if (wizBack) wizBack.style.display = conf.back ? "" : "none";
+		if (wizSkip) wizSkip.style.display = conf.skip ? "" : "none";
+	}
+
+	function wizAbrir(cfg) {
+		wizCfg = cfg || {};
+		wizPassos = ["ola"];
+		if (!wizCfg.basePath) wizPassos.push("pasta");
+		if (wizCfg.arl !== "saved") wizPassos.push("deezer");
+		wizPassos.push("fim");
+		wizIdx = 0;
+		wizMsg("");
+		wizTravado(false);
+		wizRender();
+		wizModal?.classList.add("on");
+	}
+
+	async function wizVerificar() {
+		if (!backend.configGet) return;
+		const cfg = await backend.configGet();
+		if (!cfg || cfg.wizardVisto) return;
+		if (cfg.basePath && cfg.arl === "saved") {
+			// Gente que já usava o app antes do assistente existir: marca e não mostra
+			try { await backend.configWizardVisto?.(); } catch (e) { /* segue */ }
+			return;
+		}
+		wizAbrir(cfg);
+	}
+
+	wizNext?.addEventListener("click", async () => {
+		const passo = wizPassos[wizIdx];
+		if (passo === "fim") {
+			try { await backend.configWizardVisto?.(); } catch (e) { /* segue */ }
+			wizModal?.classList.remove("on");
+			return;
+		}
+		if (passo === "ola") {
+			wizIdx++;
+			wizMsg("");
+			wizRender();
+			return;
+		}
+		wizTravado(true);
+		try {
+			if (passo === "pasta") {
+				const ok = await garantirBasePath();
+				if (!ok) {
+					wizMsg('Escolha a pasta para continuar — ou pule com "Agora não".');
+					return;
+				}
+				try {
+					const cfg = await backend.configGet();
+					if (cfg) wizCfg = cfg;
+				} catch (e) { /* segue */ }
+				wizIdx++;
+				wizMsg("");
+				wizRender();
+			} else if (passo === "deezer") {
+				if (!backend.deezerLogin) { wizMsg("Disponível só no app Electron"); return; }
+				wizMsg("Faça login na janela do Deezer…");
+				const res = await backend.deezerLogin();
+				if (res && res.ok) {
+					wizMsg("");
+					try { await backend.deezerSessao?.({ forcar: true }); } catch (e) { /* segue */ }
+					try { await accVerificarDeezer(true); } catch (e) { /* segue */ }
+					try { carregarBiblioteca(); } catch (e) { /* segue */ }
+					wizCfg.arl = "saved";
+					wizIdx++;
+					wizRender();
+				} else {
+					wizMsg((res && res.error) || "login cancelado");
+				}
+			}
+		} finally {
+			wizTravado(false);
+		}
+	});
+
+	wizBack?.addEventListener("click", () => {
+		if (wizIdx > 0) {
+			wizIdx--;
+			wizMsg("");
+			wizRender();
+		}
+	});
+
+	wizSkip?.addEventListener("click", async () => {
+		try { await backend.configWizardVisto?.(); } catch (e) { /* segue */ }
+		wizModal?.classList.remove("on");
+	});
+
+	document.getElementById("s-wizard")?.addEventListener("click", async () => {
+		let cfg = {};
+		try { cfg = (backend.configGet && await backend.configGet()) || {}; } catch (e) { /* segue */ }
+		wizAbrir(cfg);
+	});
+
 	// ===== Modal de pré-requisitos (#m-prereq) =====
 	const modalPrereq = document.getElementById("m-prereq");
 	const prereqTitle = document.getElementById("m-prereq-title");
@@ -6344,6 +6791,11 @@
 		prereqAction.disabled = true;
 		try {
 			if (prereqAcao === "login") {
+				const temPasta = await garantirBasePath();
+				if (!temPasta) {
+					if (prereqMsg) prereqMsg.textContent = "Escolha a pasta para continuar a conexão.";
+					return;
+				}
 				const r = await backend.deezerLogin?.();
 				if (r && r.ok) {
 					esconderBannerOffline();
@@ -7884,6 +8336,11 @@
 		// abre direto na Início e já carrega o conteúdo
 		try {
 			await carregarInicio();
+		} catch (e) { /* segue */ }
+
+		// assistente de primeira execução (só aparece para quem nunca configurou)
+		try {
+			await wizVerificar();
 		} catch (e) { /* segue */ }
 
 

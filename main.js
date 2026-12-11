@@ -13,8 +13,12 @@ const createAccounts = require('./accounts');
 const createYoutubeLogin = require('./youtube-login');
 const { identidadeChrome } = require('./youtube-login');
 const createLogger = require('./logger');
+const { resolverUserDataDir } = require('./user-data-dir');
 
-app.setPath('userData', path.join(app.getPath('appData'), 'OpenSound'));
+const userDataDirPadrao = path.join(app.getPath('appData'), 'OpenSound');
+const userDataDirEfetivo = resolverUserDataDir(process.argv, userDataDirPadrao) || userDataDirPadrao;
+app.setPath('userData', userDataDirEfetivo);
+if (userDataDirEfetivo !== userDataDirPadrao) console.log(`[main] perfil alternativo: ${userDataDirEfetivo}`);
 
 const LOG = createLogger(path.join(app.getPath('userData'), 'logs'));
 const lg = LOG.child('main');
@@ -1840,7 +1844,7 @@ ipcMain.handle('deezer:login', async (event) => {
     // usuário novo: sem pasta base o servidor não sobe, então pede antes do login
     if (!getBasePath()) {
       const sel = await dialog.showOpenDialog(BrowserWindow.fromWebContents(event.sender), {
-        title: 'Escolha a pasta base da biblioteca',
+        title: 'Escolha onde salvar suas músicas',
         properties: ['openDirectory', 'createDirectory']
       });
       if (sel.canceled || !sel.filePaths.length) {
@@ -1882,13 +1886,18 @@ ipcMain.handle('config:get', () => {
   const cfg = readConfig();
   const ok = cfg.basePath && fs.existsSync(cfg.basePath);
   const arl = servidor && servidor.getArl();
-  return { basePath: ok ? cfg.basePath : null, arl: arl ? 'saved' : 'none' };
+  return { basePath: ok ? cfg.basePath : null, arl: arl ? 'saved' : 'none', wizardVisto: !!cfg.wizardVisto };
+});
+
+ipcMain.handle('config:wizardVisto', () => {
+  writeConfig({ wizardVisto: true });
+  return { ok: true };
 });
 
 ipcMain.handle('config:pickBase', async (event) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   const r = await dialog.showOpenDialog(win, {
-    title: 'Escolha a pasta base da biblioteca',
+    title: 'Escolha onde salvar suas músicas',
     properties: ['openDirectory', 'createDirectory']
   });
   if (r.canceled || !r.filePaths.length) return { ok: false, error: 'cancelado' };
@@ -2016,6 +2025,10 @@ ipcMain.handle('spotify:login', async () => (contas ? contas.spotify.login() : s
 ipcMain.handle('spotify:sessao', async (event, opts) =>
   contas ? contas.spotify.sessao({ forcar: !!(opts && opts.forcar) }) : 'unknown');
 ipcMain.handle('spotify:logout', () => (contas ? contas.spotify.logout() : semConta));
+ipcMain.handle('spotify:fontes', async () => (contas ? contas.spotify.listarFontes() : semConta));
+ipcMain.handle('spotify:faixas', async (event, o) => (contas ? contas.spotify.listarFaixas(o || {}) : semConta));
+ipcMain.handle('spotify:casar', async (event, o) =>
+  (contas ? contas.spotify.casarLote((o && o.faixas) || []) : semConta));
 
 ipcMain.handle('youtube:state', () => (contas ? { ok: true, ...contas.youtube.getState() } : semConta));
 // Login numa janela do app (cookies exportados sozinhos)

@@ -401,7 +401,7 @@ Os ids do HTML são `m-prereq*`.
 - **Preview:** o token do `preview_url` expira; se falhar, buscar de novo.
 - **Capas maiores:** trocar `56x56` na URL (a API pública já traz `cover_medium`/`picture_big`).
 - **Cancelar download:** o servidor não suporta (o botão só remove o item da tela).
-- **Spotify:** sem busca nem download funcional.
+- **Spotify:** importação de playlists/curtidas pronta (casamento com a Deezer + download para playlist local); sem busca avulsa no catálogo do Spotify.
 - **Mensagens de erro** da página do Álbum usam `colspan="5"` (a tabela tem 4 colunas; inofensivo).
 - **Escolher o nome final do app** (afeta `package.json`, a pasta do `config.json` em `%APPDATA%`, título da janela).
 
@@ -413,3 +413,49 @@ Os ids do HTML são `m-prereq*`.
 - A lógica do renderer vive em `renderer/index.js`, dentro de um **IIFE** (escopo privado, sem `window.*` de estado).
 - **Nunca versione segredos** — o ARL em particular (ver seção 8).
 - Em documentação, referencie caminhos locais como **placeholder** (`<caminho-do-projeto>`, `<basePath>`), nunca com o caminho absoluto da sua máquina.
+- Testes novos seguem o padrão de `test/`: `node:test` + `assert/strict`, rede simulada, temp via `test/helpers.js`.
+
+---
+
+## 12. Testes
+
+Runner nativo do Node, sem dependências novas:
+
+```bash
+npm test   # = node --test "test/*.test.js"
+```
+
+| Arquivo | Cobre |
+|---|---|
+| `test/spotify-import.test.js` | `listarFontes` (inclui retry em 401), `listarFaixas` (paginação, nulas, inválida), `casarLote` (7 casos de aceite/rejeição) |
+| `test/organizer-playlists.test.js` | `criarPlaylistVazia`, `playlistAddFaixa` (sucesso, duplicada, 3 erros), `playlistsList` |
+| `test/user-data-dir.test.js` | `--user-data-dir` (2 formas, padrão, vazio, relativo) |
+
+Regras: nada de rede real (sobrescreva `global.fetch` e restaure no `afterEach`); nada de estado fora do temp (use `mkTempDir`, que cai para `test/.test-tmp/` — ignorado no git — quando o temp do SO nega escrita). Módulos testáveis em Node puro hoje: `accounts.js` e `organizer.js` (factories sem Electron). `main.js` exige Electron e fica de fora até que o casamento YouTube→Deezer (`ytCasarDeezer`) seja extraído para módulo próprio.
+
+Para teste manual com perfil limpo (primeira execução, assistente), sem tocar no perfil real:
+
+```bash
+npx electron . --user-data-dir="C:\Temp\opensound-fresh"
+```
+
+---
+
+## 13. Plano B — se o método Deezer quebrar
+
+O download via Deezer depende de mecanismos não-oficiais (cookie ARL + endpoints `gw-light` + pacote Python). É gratuito e funciona hoje, mas pode parar numa mudança deles. Este é o mapa para esse dia.
+
+**O que quebra:** downloads do Deezer, playlists privadas/favoritas online, checagem de sessão, e a fase de download da importação do Spotify (o casamento usa a API pública, risco separado e menor).
+
+**O que continua funcionando:** toda a biblioteca local (reprodução, playlists `.m3u8`, estatísticas), downloads do YouTube (autenticação independente), e o casamento Spotify→Deezer enquanto `api.deezer.com` responder.
+
+**Como perceber cedo:** sessão marcando `expired` em massa sem mudança de senha; explosão de 404 no `dl-recuperadas.json`; `gwCall` falhando em todos os métodos de uma vez (não confundir com 1–2 métodos instáveis, que é rotina).
+
+**Resposta, em ordem:**
+
+1. **Delimitar o estrago:** API pública ok? `gw-light` ok? Só o download? Cada camada tem dono diferente (`api.deezer.com`, `main.js` + ARL, `resources/server`).
+2. **Estancar o UX:** se o login Deezer morrer, o app precisa abrir normalmente sem ele (biblioteca local + YouTube) em vez de travar em erro — verificar esse caminho antes de qualquer release após a quebra.
+3. **Alternativas de fonte:** o YouTube já é a segunda fonte de download independente — mantê-lo saudável é a apólice mais barata. Avaliar então: importar arquivos de áudio avulsos com mais destaque, e outras fontes públicas.
+4. **Comunicar:** nota na release + aviso no site. Por ser gratuito e open source, a expectativa é gerenciável — mas silêncio corrói confiança.
+
+**Prevenção contínua:** não espalhar chamadas Deezer fora de `main.js`/`server.js`/`organizer.js` (o renderer só enxerga IPC); manter a fila e o `apiCall` agnósticos à fonte para uma troca de motor não reescrever o app.

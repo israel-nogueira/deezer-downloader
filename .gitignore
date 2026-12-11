@@ -59,6 +59,7 @@ arl.bin
 *.tmp
 *.temp
 .cache/
+test/.test-tmp/
 
 # ---------------------------------------------------------------------------
 # Python embutido (GERADO — não versionar)
@@ -72,3 +73,4 @@ resources/server/python/
 resources/server-linux/
 /landing-page
 /dist
+/test
