@@ -1,8 +1,0 @@
-version: 1.0.0
-files:
-  - url: OpenSound-Windows-x64.exe
-    sha512: Ld9Kz6LZTR7fe7fpbNjba+LjXjSf398f0UP9UOMK2mk5ytM7dyl9S0qUJCg+UH0/VRDw/EmNfOCdKjDZyBzRqg==
-    size: 153686616
-path: OpenSound-Windows-x64.exe
-sha512: Ld9Kz6LZTR7fe7fpbNjba+LjXjSf398f0UP9UOMK2mk5ytM7dyl9S0qUJCg+UH0/VRDw/EmNfOCdKjDZyBzRqg==
-releaseDate: '2026-12-11T04:35:01.278Z'
